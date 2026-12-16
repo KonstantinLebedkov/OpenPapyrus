@@ -1,7 +1,4 @@
 #pragma once
-// DIVERGENCE: Publish the active VM to the profiling interface.
-#include "profile/Profiler.h"
-#include "profile/Lifecycle.h"
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
 
@@ -55,9 +52,6 @@ namespace Engine::BSScript::Internal
 
 		~VirtualMachine() override
 		{
-			// DIVERGENCE: Stop identifying this VM before teardown.
-			OpenPapyrus::Lifecycle::SetResolver(nullptr);
-			OpenPapyrus::Profile::SetVM(nullptr);
 			VirtualMachine::DropAllRunningData();
 			// TODO: Rest of manual cleanup logic
 			// Should only trigger when quitting the game, no need for any special cleanup logic

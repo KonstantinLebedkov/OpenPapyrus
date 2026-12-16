@@ -240,7 +240,7 @@ namespace
 				}
 			}
 
-			// Region 8 has no accessor. Handle it manually:
+			// Only region 8 has no accessor — still manual:
 			auto* variableFlagsBitArray = reinterpret_cast<std::uint64_t*>(a_this->GetNamedStateIter() + a_this->GetNumNamedStates());
 
 			auto* variableInfo = a_this->GetVariableIter(); // i_9
@@ -412,18 +412,8 @@ namespace
 		}
 	}
 
-	// Initialize the engine string on first use, outside the DLL loader.
-	static const BSFixedString& SelfMemberName()
-	{
-		static const BSFixedString value{ "self" };
-		return value;
-	}
-	// Initialize the engine string on first use, outside the DLL loader.
-	static const BSFixedString& StateMemberName()
-	{
-		static const BSFixedString value{ "::State" };
-		return value;
-	}
+	const BSFixedString MEMBER_SELF = "self";
+	const BSFixedString MEMBER_STATE = "::State";
 }
 
 namespace Engine::BSScript
@@ -1011,9 +1001,9 @@ namespace Engine::BSScript
 				bool                resolved = true;
 				std::uint32_t       idx = 0;
 
-				if (name == SelfMemberName()) {
+				if (name == MEMBER_SELF) {
 					arg.SetMemberVarIdx(0);
-				} else if (name == StateMemberName()) {
+				} else if (name == MEMBER_STATE) {
 					arg.SetMemberVarIdx(1);
 				} else if (FindInNameIndexTable(a_indexTable, a_descTable, name, idx)) {
 					// sub_141286a60

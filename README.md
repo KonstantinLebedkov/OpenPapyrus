@@ -1,29 +1,3 @@
-# Open Papyrus 1.1.1 with Native API 0.3.8
-
-This branch combines [Nightfallstorm/OpenPapyrus 1.1.1](https://github.com/Nightfallstorm/OpenPapyrus/commit/f22892e969b03c86c040ea86e4c9bc8a937cbb45) with the Native API, synchronous profiling and stack scheduling fixes. API 0.3.8 adds optional CPU profiling intervals while preserving existing ABI prefixes. The earlier Beta 1 binaries are based on 1.1.0. Build from this branch to use 1.1.1.
-
-## Installation
-
-1. Use Skyrim Special Edition for Windows x64, runtime **1.7.104**, SKSE64 **2.3.1**, and the matching Address Library.
-2. Disable the original Open Papyrus and Papyrus Tweaks NG. Use the replacement SKSE/Plugins/OpenPapyrus.dll and the matching PapyrusVM scripts from this build.
-3. Restart the game. Start a **new game** in a separate test profile. Keep existing saves backed up.
-
-Native plugins that hook the original VM may require updates. [Papyrus Profiler Unified](https://github.com/KonstantinLebedkov/PapyrusProfiler/tree/open-papyrus-v1.3.2) is an optional full-entry client.
-
-## Development
-
-Start with [OpenPapyrusAPI.h](include/OpenPapyrusAPI.h). Query the active VM, ABI, table size and capabilities before using optional fields. ABI 3 includes a checked replay query at byte 200. The extended x64 table is 216 bytes. Read capabilities2 at offset 208 only after checking the table size. Older table prefixes remain available.
-
-- [Profiling](docs/Profiling.md), [synchronous entry samples](docs/ProfileEntry.md) and [CPU intervals](docs/CpuSlices.md)
-- [Stack lifecycle](docs/Lifecycle.md) and [object and stack access](docs/StackAccess.md)
-- [Call control](docs/Control.md), [checked replay](docs/CheckedReplay.md) and [save admission](docs/SaveAdmission.md)
-
-For the matching dependencies, download the [Beta 1 source archive](https://github.com/KonstantinLebedkov/OpenPapyrus/releases/download/v1.1.0-native-api.0.3.7-beta.1/Compatibility-Open-Papyrus-Native-API-0.3.7-source.zip). Extract it to a short path. Replace the extracted OpenPapyrus directory with this checkout, then copy the contents of its distribution directory to the parent directory, overwriting the 1.1.0 build files. Follow [BUILD.md](distribution/BUILD.md) using the outer CMake project.
-
-The upstream project description follows. Its build instructions describe the original engine.
-
----
-
 # OpenPapyrus
 
 A re-creation of Skyrim's Papyrus script engine (`VirtualMachine`), with new improvements and tweaks on top.
@@ -50,12 +24,6 @@ The [`src/hook`](src/hook) folder contains the hooks that install the engine int
 
 ## Changes from the vanilla engine
 
-- [Opt-in call control](docs/Control.md) provides synchronous resolution, native gates, checked continuations and guarded object access.
-- [Early save admission](docs/SaveAdmission.md) coordinates short-lived changes with the game save manager on Skyrim 1.7.104.
-- [Synchronous lifecycle observers](docs/Lifecycle.md) expose tasklet boundaries, stack retirement, native dispatch and save/load transitions to native tools.
-
-- [Optional native profiling](docs/Profiling.md) lets SKSE tools read filtered traces of script and native calls.
-
 Everything below is a deliberate difference between `engine` and Skyrim's own behavior.
 
 - **Tasklet decoupling.** Script execution no longer runs inside the per-frame VM job. In vanilla, every queued tasklet
@@ -81,7 +49,8 @@ Everything below is a deliberate difference between `engine` and Skyrim's own be
     another stack, out of memory) in one queue and retries all of them once per frame, and nearly every retry fails. The
     engine parks stacks per object ([`SuspendedStackManager`](src/engine/Stack/Suspension)) and wakes the next waiter as
     soon as a function call or return frees the object's lock, with a per-frame sweep as the fallback for releases it cannot
-    see. Saves are unchanged: parked stacks are moved back to the vanilla queues before `SaveGame`. See the
+    see. A stack waiting for initialization releases the caller so the initializer can return to it.
+    Saves are unchanged: parked stacks are moved back to the vanilla queues before `SaveGame`. See the
     [engine README](src/engine/README.md#event-based-stack-suspension).
 - **Aborted calls no longer end the caller.** In vanilla, when a script's call fails (a missing function, for example) while another
     stack holds the lock of the script's object, the queued return can pop the caller's frame instead, and the rest of the calling
