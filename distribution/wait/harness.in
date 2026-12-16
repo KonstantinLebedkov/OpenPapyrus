@@ -1,0 +1,245 @@
+#include <cassert>
+#include <cstdio>
+#include <cstdint>
+#include <mutex>
+#include <queue>
+#include <atomic>
+#include <unordered_map>
+#include <vector>
+#include <memory>
+#include <functional>
+#include <thread>
+#undef assert
+#define assert(x) do { if(!(x)){fprintf(stderr,"fail %d %s\n",__LINE__,#x); std::exit(1);} }while(false)
+namespace stl {template<class F>struct scope_exit{ F fn; ~scope_exit(){fn();}};}
+namespace RE{
+template<class T>using BSTSmartPointer=std::shared_ptr<T>;
+namespace BSScript{
+struct Stack;
+constexpr uintptr_t kPendingResetBit=1;
+struct Object{
+ std::atomic<uintptr_t> owningStack{0};
+ bool initialized=true,constructed=true;int remainingPropsToInit=0;
+ bool TryLockToStack(Stack*) noexcept;void UnlockFromStack(Stack*) noexcept;
+ uintptr_t LockPendingReset() noexcept;void UnlockPendingReset() noexcept;
+ Stack* GetOwningStack() const noexcept;bool IsPendingReset() const noexcept;
+};
+using Obj=BSTSmartPointer<Object>;
+struct Variable{Obj o;bool IsObject()const{return !!o;}Obj GetObject()const{return o;}};
+struct Frame{Variable self;Frame*previousFrame=nullptr;};
+struct CodeTasklet{enum class ResumeReason{kFunctionReturn}; ResumeReason resumeReason{};};
+struct Stack{
+ enum class StackType{kNormal,kInitialize,kPropertyInitialize};StackType stackType=StackType::kNormal;
+ enum class State{kWaitingOnOtherStackForCall,kWaitingOnOtherStackForReturn,kWaitingOnOtherStackForReturnNoPop,kRunning,kFinished};State state=State::kRunning;
+ Frame*top=nullptr;int frames=0,pops=0,resumes=0,clean=0,entered=0,settled=0,stackID=0;
+ CodeTasklet task;CodeTasklet*owningTaskletPtr(){return &task;}
+ struct Borrow{Stack*s;CodeTasklet*get(){return new CodeTasklet;}}owningTasklet{this};
+ std::atomic<int> refs{0};void IncRef(){++refs;}void DecRef(){assert(--refs>=0);}
+ void PopFrame(){assert(top&&frames);++pops;--frames;top=top->previousFrame;}
+ Variable returnValue; std::function<void(Variable)>*callback=nullptr;
+};
+@lock@
+using S=BSTSmartPointer<Stack>;
+namespace Internal{struct SuspendedStack{S stack;Obj funcCallQuery;};}
+}}
+@header@
+@exchange@
+struct TLSTaskFlagGuard{enum Flag{unk14};TLSTaskFlagGuard(Flag){}};
+namespace profile{bool Enabled(){return false;}void Record(int,int,int,int){}}
+enum {OP_RETURN,OP_NORMAL,OP_ROLLBACK,errorLogger};enum class Severity{kError};
+template<class...A>void FormatAndPostError(A...){assert(false);}
+enum class FunctionCallStatus{kRunning,kStalled};
+struct FunctionMessage{enum class Type{kReturn};S stack;};
+namespace Engine::BSScript::Internal{
+struct VirtualMachine{
+ SuspendedStackManager suspendedStackManager{this};
+ std::queue<RE::BSScript::Internal::SuspendedStack> calls;
+ std::queue<S> returns;
+ int pushed=0;
+ void PushTask(RE::BSScript::CodeTasklet*){++pushed;}
+ void CleanupStack(S a){assert(++a->clean==1);}
+ void DispatchObjectInit(Obj){assert(false);}
+ void QueueFunctionCall(S a,Obj b){calls.push({a,b});}
+ void QueueReturn(S a){returns.push(a);}
+ void SuspendStack(S a,Obj b,SuspendedStackManager::SuspendDetails c){suspendedStackManager.SuspendStack({a,b},c);}
+ bool AttemptFunctionReturn(const S&,bool,bool);
+ FunctionCallStatus call(S a_stack,Obj a_query,bool a_callingFromTasklets=false){
+ @retry@
+ Variable functionSelf{a_query};bool selfIsNull=false;
+ struct Decision{S s;void Settle(int){++s->settled;}}resolution{a_stack};
+ @call@
+ assert(a_query->GetOwningStack()==a_stack.get());
+ assert(a_query->constructed&&(a_query->initialized||a_stack->stackType!=Stack::StackType::kNormal));
+ ++a_stack->entered;return FunctionCallStatus::kRunning;
+ }
+ void AttemptStackResume(RE::BSScript::Internal::SuspendedStack r,bool t){
+ auto a=r.stack;auto state=a->state;a->state=Stack::State::kRunning;++a->resumes;
+ if(state==Stack::State::kWaitingOnOtherStackForCall)call(a,r.funcCallQuery,t);
+ else {assert(state==Stack::State::kWaitingOnOtherStackForReturn||state==Stack::State::kWaitingOnOtherStackForReturnNoPop);
+ if(AttemptFunctionReturn(a,state==Stack::State::kWaitingOnOtherStackForReturn,t))++pushed;}
+ }
+ FunctionCallStatus defer(S a_stack,Obj topSelfObject,Obj functionSelfObject,bool hand,bool controlled){
+ auto a_query=functionSelfObject;
+ struct Decision{S s;void Settle(int){++s->settled;}}resolution{a_stack};
+ @take@
+ if(hand){
+ Frame callee{{functionSelfObject},a_stack->top};a_stack->top=&callee;++a_stack->frames;
+ @hand@
+ }
+ @closed@
+ }
+ void drain(){
+ while(!calls.empty()){auto c=calls.front();calls.pop();call(c.stack,c.funcCallQuery);}
+ while(!returns.empty()){FunctionMessage message{returns.front()};returns.pop();
+ @queued@
+ }
+ }}
+};
+#define CodeTasklet RE::BSScript::CodeTasklet
+#define BSTSmartPointer(ptr) std::shared_ptr<CodeTasklet>(ptr)
+@ret@
+#undef BSTSmartPointer
+#undef CodeTasklet
+}
+@manager@
+using VM=Engine::BSScript::Internal::VirtualMachine;
+using namespace std;
+void cycle(bool task,bool reverse,bool pending,int n){
+ VM vm;auto& m=vm.suspendedStackManager;
+ auto libs=make_shared<Object>(),cfg=make_shared<Object>();cfg->initialized=false;
+ auto a=make_shared<Stack>(),b=make_shared<Stack>();
+ Frame af{{libs}},cf{{cfg}},lf{{libs},&cf},native{{},&lf};
+ a->top=&af;a->frames=1;b->top=&native;b->frames=3;b->stackType=Stack::StackType::kInitialize;
+ a->stackID=10063;b->stackID=1573;
+ assert(libs->TryLockToStack(b.get()));assert(ExchangeObjectLock(b.get(),libs.get(),nullptr));
+ assert(libs->TryLockToStack(a.get()));
+ vector<S> others;
+ if(reverse)vm.AttemptFunctionReturn(b,true,false);
+ for(int i=0;i<n;i++){auto o=make_shared<Stack>();vm.call(o,libs);others.push_back(o);}
+ if(pending)libs->LockPendingReset();
+ vm.call(a,cfg,task);
+ if(!reverse)vm.AttemptFunctionReturn(b,true,task);
+ vm.drain();
+ if(pending){assert(libs->IsPendingReset());assert(!b->pops);libs->UnlockPendingReset();}
+ if(!FIXED){
+ for(int i=0;i<258;i++)m.Update(false);
+ assert(libs->GetOwningStack()==a.get()&&a->refs==1&&b->pops==0&&!cfg->initialized&&!a->entered&&m.GetCurrentSuspendedStackCount()==n+2);
+ return;
+ }
+ assert(!a->refs&&!a->entered);
+ for(int i=0;i<40&&!b->pops;i++){
+ m.Update(false);
+ for(auto o:others)if(libs->GetOwningStack()==o.get()){libs->UnlockFromStack(o.get());m.OnObjectFree(libs,false);}
+ }
+ assert(b->pops==1&&b->top==&lf&&libs->GetOwningStack()==b.get()&&!a->entered);
+ vm.AttemptFunctionReturn(b,true,false);
+ assert(b->pops==2&&cfg->GetOwningStack()==b.get()&&!cfg->initialized&&!a->entered);
+ vm.AttemptFunctionReturn(b,true,false);
+ assert(b->pops==3&&b->clean==1&&cfg->initialized&&b->refs==0);
+ for(int i=0;i<40;i++){
+ for(auto o:others)if(libs->GetOwningStack()==o.get()){libs->UnlockFromStack(o.get());m.OnObjectFree(libs,false);}
+ m.Update(false);
+ }
+ assert(a->entered==1&&cfg->GetOwningStack()==a.get()&&m.GetCurrentSuspendedStackCount()==0);
+ for(auto o:others)assert(o->entered==1&&!o->refs);
+ Frame prop{{cfg},&af};a->top=&prop;a->frames=2;vm.AttemptFunctionReturn(a,true,false);
+ assert(a->pops==1&&a->top==&af&&libs->GetOwningStack()==a.get());
+ vm.AttemptFunctionReturn(a,true,false);assert(a->clean==1&&!a->refs&&a->pops==2);
+}
+void error(bool task,bool init,bool pop){
+ VM vm;auto& m=vm.suspendedStackManager;auto a=make_shared<Stack>(),other=make_shared<Stack>();
+ auto caller=make_shared<Object>(),target=make_shared<Object>();Frame f{{caller}},g{{target},&f};
+ a->top=pop?&g:&f;a->frames=pop?2:1;
+ if(pop)assert(target->TryLockToStack(a.get()));
+ if(!init)assert(caller->TryLockToStack(other.get()));
+ else{caller->initialized=false;if(!pop)assert(caller->TryLockToStack(a.get()));}
+ vm.AttemptFunctionReturn(a,pop,task);vm.drain();
+ if(!FIXED)return;
+ assert(!a->refs&&!a->pops&&m.GetCurrentSuspendedStackCount()==1);
+ caller->UnlockFromStack(a.get());assert(init||caller->GetOwningStack()==other.get());
+ caller->UnlockFromStack(other.get());caller->LockPendingReset();caller->initialized=true;m.Update(false);assert(!a->pops&&!vm.pushed);
+ caller->UnlockPendingReset();m.Update(false);m.Update(false);
+ assert(a->pops==int(pop)&&a->top==&f&&vm.pushed==1&&a->refs==1);
+ vm.AttemptFunctionReturn(a,true,false);assert(a->clean==1&&!a->refs);
+}
+void reset(){
+ VM vm;auto& m=vm.suspendedStackManager;auto a=make_shared<Stack>();auto cfg=make_shared<Object>();cfg->initialized=false;
+ Frame f{{cfg}};a->top=&f;a->frames=1;assert(cfg->TryLockToStack(a.get()));vm.call(a,cfg);
+ assert(!a->entered&&!a->refs);m.Update(false);assert(!a->entered);
+ auto parked=m.ExtractAllSuspendedStacks();assert(parked.size()==1);parked.clear();
+ cfg->initialized=true;m.OnObjectFree(cfg,false);m.Update(false);assert(!a->entered&&!m.GetCurrentSuspendedStackCount());
+ cfg->constructed=false;cfg->initialized=false;a->stackType=Stack::StackType::kInitialize;
+ vm.call(a,cfg);m.Update(false);assert(!a->entered);cfg->constructed=true;m.Update(false);
+ assert(a->entered==1);cfg->UnlockFromStack(a.get());assert(!a->refs);
+}
+void race(){
+ for(int i=0;i<500;i++){
+  VM vm;auto& m=vm.suspendedStackManager;auto a=make_shared<Stack>(),b=make_shared<Stack>();
+  auto cfg=make_shared<Object>(),libs=make_shared<Object>();cfg->initialized=false;
+  Frame f{{libs}};a->top=&f;a->frames=1;assert(libs->TryLockToStack(a.get()));vm.call(a,cfg);
+  assert(libs->TryLockToStack(b.get()));cfg->initialized=true;
+  auto wake=[&](Obj obj){
+   atomic<bool> start=false;
+   thread t([&]{while(!start.load())this_thread::yield();m.Update(false);});
+   start=true;m.OnObjectFree(obj,true);t.join();
+  };
+  wake(cfg);vm.drain();assert(!a->entered&&libs->GetOwningStack()==b.get());
+  libs->UnlockFromStack(b.get());wake(libs);vm.drain();
+  assert(a->entered==1&&!b->refs&&a->refs==1&&!m.GetCurrentSuspendedStackCount());
+  cfg->UnlockFromStack(a.get());assert(!a->refs);
+ }
+ puts("500 wake pairs, caller contention and single entry OK");
+}
+void aborted(){
+ VM vm;auto& m=vm.suspendedStackManager;auto a=make_shared<Stack>(),b=make_shared<Stack>();
+ auto libs=make_shared<Object>();Frame f{{libs}};a->top=&f;a->frames=1;assert(libs->TryLockToStack(b.get()));
+ vm.AttemptFunctionReturn(a,false,true);vm.drain();libs->UnlockFromStack(b.get());m.Update(false);
+ assert(a->pops==int(!FIXED));
+ printf("no-pop tasklet retry, caller pops=%d\n",a->pops);
+ libs->UnlockFromStack(a.get());
+}
+void drop(){
+ VM vm;auto& m=vm.suspendedStackManager;auto a=make_shared<Stack>(),b=make_shared<Stack>();
+ auto cfg=make_shared<Object>(),libs=make_shared<Object>();cfg->initialized=false;
+ Frame f{{libs}};a->top=&f;a->frames=1;assert(libs->TryLockToStack(a.get()));vm.call(a,cfg);
+ assert(libs->TryLockToStack(b.get()));auto stack=a;
+ @drop@
+ assert(!a->refs&&b->refs==1&&libs->GetOwningStack()==b.get()&&a->pops==1);
+ m.ExtractAllSuspendedStacks();libs->UnlockFromStack(b.get());cfg->initialized=true;m.Update(false);
+ assert(!a->entered&&!b->refs&&!m.GetCurrentSuspendedStackCount());puts("drop while caller owned by another stack OK");
+}
+
+void deferred(bool hand1,bool hand2,bool changed,bool controlled){
+ VM vm;auto a=make_shared<Stack>(),b=make_shared<Stack>();
+ auto A=make_shared<Object>(),B=make_shared<Object>(),C=make_shared<Object>();
+ Frame f{{A}},g{{B}};a->top=&f;a->frames=1;b->top=&g;b->frames=1;
+ assert(A->TryLockToStack(a.get())&&B->TryLockToStack(b.get()));
+ // Interleave the two exchanges at the boundary between unlock and try-lock.
+ A->UnlockFromStack(a.get()); B->UnlockFromStack(b.get());
+ assert(B->TryLockToStack(a.get())&&A->TryLockToStack(b.get()));
+ vm.defer(a,A,B,hand1,controlled);vm.defer(b,B,A,hand2,controlled);
+ assert(a->pops==int(hand1)&&b->pops==int(hand2)&&vm.calls.size()==2);
+ assert(a->settled==1&&b->settled==1);
+ if(!FIXED&&!controlled){
+  assert(A->GetOwningStack()==b.get()&&B->GetOwningStack()==a.get());
+  B->UnlockFromStack(a.get());A->UnlockFromStack(b.get());return;
+ }
+ assert(!a->refs&&!b->refs&&!B->GetOwningStack()&&!A->GetOwningStack());
+ if(changed)vm.calls.front().funcCallQuery=C;
+ vm.drain();
+ assert(a->entered==1&&(changed?C:B)->GetOwningStack()==a.get());
+ assert(!changed||!B->GetOwningStack());
+ if(FIXED&&!changed)assert(!b->entered&&vm.suspendedStackManager.GetCurrentSuspendedStackCount()==1);
+ (changed?C:B)->UnlockFromStack(a.get());vm.suspendedStackManager.OnObjectFree(B,false);
+ assert(b->entered==1&&A->GetOwningStack()==b.get());
+ A->UnlockFromStack(b.get());assert(!a->refs&&!b->refs);
+}
+
+int main(){
+ for(int i=0;i<16;i++)deferred(i&1,i&2,i&4,i&8);
+ puts("16 crossed deferrals: closed window, failed handover, changed receiver, controllers on/off OK");
+ aborted();if(FIXED){drop();race();}
+ for(int i=0;i<16;i++)cycle(i&1,i&2,i&4,i&8?11:0);
+ printf("fixed=%d cycles=16 %s\n",FIXED,FIXED?"completed":"stalled after 258 sweeps");
+ if(FIXED){for(int i=0;i<8;i++)error(i&1,i&2,i&4);reset();puts("8 returns + reset, extract, construction OK");}
+}

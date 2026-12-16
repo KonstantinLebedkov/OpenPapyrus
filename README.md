@@ -1,3 +1,29 @@
+# Open Papyrus with Native API 0.3.7 (beta)
+
+This fork adds a C API for SKSE plugins and fixes several stack scheduling issues in Open Papyrus 1.1.0. It is based on [Nightfallstorm/OpenPapyrus at 05a3ada](https://github.com/Nightfallstorm/OpenPapyrus/commit/05a3ada071fdcde7d416bade1734d42ed8b994e2). Later upstream changes, including 1.1.1, are outside this beta.
+
+## Installation
+
+1. Use Skyrim Special Edition for Windows x64, runtime **1.7.104**, SKSE64 **2.3.1**, and the matching Address Library.
+2. Disable the original Open Papyrus and Papyrus Tweaks NG. Install the [beta game archive](https://github.com/KonstantinLebedkov/OpenPapyrus/releases/download/v1.1.0-native-api.0.3.7-beta.1/Compatibility-Open-Papyrus-Native-API-0.3.7-AE-1.7.104.zip) with your mod manager. This is a complete replacement.
+3. Finish deployment and restart the game. Start a **new game** in a separate test profile. Keep existing saves backed up.
+
+Native plugins that hook the original VM may require updates. A profiler is optional. The full-entry backend requires a compatible client.
+
+## Development
+
+Start with [OpenPapyrusAPI.h](include/OpenPapyrusAPI.h). Query the active VM, ABI, table size and capabilities before using optional fields. ABI 3 includes a checked replay query at byte 200. Its full table is 208 bytes on x64. Older table prefixes remain available.
+
+- [Profiling](docs/Profiling.md) and [synchronous entry samples](docs/ProfileEntry.md)
+- [Stack lifecycle](docs/Lifecycle.md) and [object and stack access](docs/StackAccess.md)
+- [Call control](docs/Control.md), [checked replay](docs/CheckedReplay.md) and [save admission](docs/SaveAdmission.md)
+
+Use the [complete source archive](https://github.com/KonstantinLebedkov/OpenPapyrus/releases/download/v1.1.0-native-api.0.3.7-beta.1/Compatibility-Open-Papyrus-Native-API-0.3.7-source.zip) for the Windows beta build. Extract to a short path and follow [BUILD.md](distribution/BUILD.md). The archive includes the matching CommonLibSSE sources and build files. To build changes from this branch, replace the extracted OpenPapyrus directory with a checkout of this repository and copy the contents of distribution to its parent directory.
+
+The upstream project description follows. Its build instructions describe the original engine.
+
+---
+
 # OpenPapyrus
 
 A re-creation of Skyrim's Papyrus script engine (`VirtualMachine`), with new improvements and tweaks on top.
@@ -23,6 +49,12 @@ See each folder's README for the rules on how the two are kept in sync.
 The [`src/hook`](src/hook) folder contains the hooks that install the engine into Skyrim.
 
 ## Changes from the vanilla engine
+
+- [Opt-in call control](docs/Control.md) provides synchronous resolution, native gates, checked continuations and guarded object access.
+- [Early save admission](docs/SaveAdmission.md) coordinates short-lived changes with the game save manager on Skyrim 1.7.104.
+- [Synchronous lifecycle observers](docs/Lifecycle.md) expose tasklet boundaries, stack retirement, native dispatch and save/load transitions to native tools.
+
+- [Optional native profiling](docs/Profiling.md) lets SKSE tools read filtered traces of script and native calls.
 
 Everything below is a deliberate difference between `engine` and Skyrim's own behavior.
 

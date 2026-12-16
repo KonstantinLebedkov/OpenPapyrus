@@ -1,0 +1,154 @@
+--- a/OpenPapyrus/src/engine/BSScript/Internal/VirtualMachine.cpp
++++ b/OpenPapyrus/src/engine/BSScript/Internal/VirtualMachine.cpp
+@@ -2689,7 +2689,7 @@
+ 
+ 	void VirtualMachine::QueueReturn(const BSTSmartPointer<Stack>& a_stack)
+ 	{
+-		if (profilePolicy != nullptr) {
++		if (profilePolicy != nullptr && a_stack->state != Stack::State::kWaitingOnOtherStackForReturnNoPop) {
+ 			const auto owningFunction = a_stack->top->owningFunction;
+ 			profilePolicy->StackFramePopQueued(a_stack->stackID, a_stack->frames - 1, a_stack->top->self, owningFunction->GetObjectTypeName(), owningFunction->GetStateName(), owningFunction->GetName());
+ 		}
+@@ -2824,6 +2824,21 @@
+ 			}
+ 		}
+ #endif
++
++		// A retry decodes the call again. Member operands belong to the
++		// caller, whose ownership was released while it was parked.
++		if (a_stack->top && a_stack->top->self.IsObject()) {
++			const auto caller = a_stack->top->self.GetObject();
++			if (caller && caller->GetOwningStack() != a_stack.get() && !caller->TryLockToStack(a_stack.get())) {
++				if (a_callingFromTasklets) {
++					QueueFunctionCall(a_stack, a_query);
++				} else {
++					a_stack->state = Stack::State::kWaitingOnOtherStackForCall;
++					SuspendStack(a_stack, a_query, { .reason = SuspendReason::kObjectFree, .object = caller });
++				}
++				return FunctionCallStatus::kStalled;
++			}
++		}
+ 
+ 		// Check 1: No call information
+ 		if (a_query == nullptr || !a_query->GetFunctionCallInfo(callType, objectTypeInfo, fnName, functionSelf, args)) {
+@@ -2927,29 +2942,6 @@
+ 			return failCall();
+ 		}
+ 
+-		// Check 4: Call on object initializing, but stack is not the initializer
+-		if (!selfIsNull) {
+-			auto selfObj = functionSelf.GetObject();
+-
+-			const auto selfObjConstructed = selfObj->constructed;
+-			const auto isInitializeStack = a_stack->stackType == Stack::StackType::kInitialize || a_stack->stackType == Stack::StackType::kPropertyInitialize;
+-
+-			if (!selfObjConstructed || (!selfObj->initialized && !isInitializeStack)) {
+-				if (!a_callingFromTasklets) {
+-					a_stack->state = Stack::State::kWaitingOnOtherStackForCall;
+-					// Initializing stacks should not wait for themselves to initialize, they are miscellaneous
+-					auto suspendReason = isInitializeStack ? SuspendReason::kOther : SuspendReason::kObjectInit;
+-					resolution.Settle(OP_ROLLBACK);
+-					SuspendStack(a_stack, a_query, { .reason = suspendReason, .object = selfObj });
+-					return FunctionCallStatus::kStalled;
+-				}
+-
+-				resolution.Settle(OP_ROLLBACK);
+-				QueueFunctionCall(a_stack, a_query);
+-				return FunctionCallStatus::kStalled;
+-			}
+-		}
+-
+ 		const auto topFrame = a_stack->top;
+ 
+ 		const auto topSelfObject = topFrame != nullptr && topFrame->self.IsObject() ? topFrame->self.GetObject() : nullptr;
+@@ -2967,6 +2959,31 @@
+ 				suspendedStackManager.OnObjectFree(functionSelfObject, a_callingFromTasklets);
+ 			}
+ 		} };
++
++		// Check 4: Call on object initializing, but stack is not the initializer
++		if (!selfIsNull) {
++			auto selfObj = functionSelf.GetObject();
++
++			const auto selfObjConstructed = selfObj->constructed;
++			const auto isInitializeStack = a_stack->stackType == Stack::StackType::kInitialize || a_stack->stackType == Stack::StackType::kPropertyInitialize;
++
++			if (!selfObjConstructed || (!selfObj->initialized && !isInitializeStack)) {
++				// A stack waiting for initialization must not pin a receiver
++				// needed by OnInit. Publish the wait before the scope-exit wake.
++				resolution.Settle(OP_ROLLBACK);
++				ExchangeObjectLock(a_stack.get(), topSelfObject.get(), nullptr);
++				if (!a_callingFromTasklets) {
++					a_stack->state = Stack::State::kWaitingOnOtherStackForCall;
++					// Initializing stacks should not wait for themselves to initialize, they are miscellaneous
++					auto suspendReason = isInitializeStack ? SuspendReason::kOther : SuspendReason::kObjectInit;
++					SuspendStack(a_stack, a_query, { .reason = suspendReason, .object = selfObj });
++					return FunctionCallStatus::kStalled;
++				}
++
++				QueueFunctionCall(a_stack, a_query);
++				return FunctionCallStatus::kStalled;
++			}
++		}
+ 
+ 		if (!ExchangeObjectLock(a_stack.get(), topSelfObject.get(), functionSelfObject.get())) {
+ 			if (!a_callingFromTasklets) {
+@@ -3071,11 +3088,9 @@
+ 					IFunction::CallResult callResult;
+ 					if (handOverToUpdateThread) {
+ 						if (!RunNativeOnUpdateThread(a_stack, function, callResult)) {
+-							// The window closed between the check and the hand-over. A controlled attempt will resolve again and may select a different receiver
++							// The window closed between the check and the hand-over. Any retry can read a different receiver
+ 							a_stack->PopFrame();
+-							if (controlled) {
+-								releaseTakenLock();
+-							}
++							releaseTakenLock();
+ 							resolution.Settle(OP_ROLLBACK);
+ 							QueueFunctionCall(a_stack, a_query);
+ 							return FunctionCallStatus::kStalled;
+@@ -3164,9 +3179,7 @@
+ 			}
+ 		}
+ 
+-		if (controlled) {
+-			releaseTakenLock();
+-		}
++		releaseTakenLock();
+ 		resolution.Settle(OP_ROLLBACK);
+ 		QueueFunctionCall(a_stack, a_query);
+ 		return FunctionCallStatus::kStalled;
+@@ -3247,11 +3260,20 @@
+ 			}
+ 		} };
+ 
++		if (!callerReady) {
++			// No exchange below on this path. A failed call has no callee frame.
++			ExchangeObjectLock(a_stack.get(), a_frameCompleted ? topSelfObj.get() : stackFrameSelfObj.get(), nullptr);
++		}
+ 		if (callerReady && ExchangeObjectLock(a_stack.get(), topSelfObj.get(), stackFrameSelfObj.get())) {
+ 			return popAndResume();
+ 		}
+ 
+ 		if (a_callingFromTasklets) {
++			// A failed call may have lost the caller while waiting. Preserve
++			// the no-pop continuation across the tasklet -> VM queue.
++			if (!a_frameCompleted) {
++				a_stack->state = Stack::State::kWaitingOnOtherStackForReturnNoPop;
++			}
+ 			QueueReturn(a_stack);
+ 		} else {
+ 			a_stack->state = a_frameCompleted ? Stack::State::kWaitingOnOtherStackForReturn : Stack::State::kWaitingOnOtherStackForReturnNoPop;
+@@ -3325,7 +3347,11 @@
+ 				}
+ 			case FunctionMessage::Type::kReturn:
+ 				{
+-					AttemptFunctionReturn(message.stack, true, false);
++					const bool pop = message.stack->state != Stack::State::kWaitingOnOtherStackForReturnNoPop;
++					if (!pop) {
++						message.stack->state = Stack::State::kRunning;
++					}
++					AttemptFunctionReturn(message.stack, pop, false);
+ 					break;
+ 				}
+ 			default:
