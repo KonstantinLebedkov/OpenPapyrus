@@ -2937,6 +2937,17 @@ namespace Engine::BSScript::Internal
 			profile::Record(OP_ATTEMPT, a_stack->stackID, a_stack->frames + 1, OP_NORMAL,
 				objectTypeInfo ? objectTypeInfo->GetName() : nullptr, "", fnName.c_str());
 		}
+		// Publish only after the controller has rolled back its reservation. A worker
+		// may retry immediately. Already settled decisions have no outstanding token.
+		const auto QueueFunctionCall = [&](const auto& stack, const auto& query) {
+			resolution.Settle(OP_ROLLBACK);
+			return this->QueueFunctionCall(stack, query);
+		};
+		const auto SuspendStack = [&](const auto& stack, const auto& query, const SuspendedStackManager::SuspendDetails& details) {
+			resolution.Settle(OP_ROLLBACK);
+			this->SuspendStack(stack, query, details);
+		};
+
 		// Check 2: Null object on non-static method
 		const auto selfIsNull = !functionSelf.IsObject() || functionSelf.GetObject() == nullptr;
 		if (callType != IFuncCallQuery::CallType::kStatic && selfIsNull) {
@@ -2960,7 +2971,6 @@ namespace Engine::BSScript::Internal
 			const auto isInitializeStack = a_stack->stackType == Stack::StackType::kInitialize || a_stack->stackType == Stack::StackType::kPropertyInitialize;
 
 			if (!selfObjConstructed || (!selfObj->initialized && !isInitializeStack)) {
-				resolution.Settle(OP_ROLLBACK);
 				if (!a_callingFromTasklets) {
 					a_stack->state = Stack::State::kWaitingOnOtherStackForCall;
 					// Initializing stacks should not wait for themselves to initialize, they are miscellaneous
@@ -2995,10 +3005,8 @@ namespace Engine::BSScript::Internal
 		if (!ExchangeObjectLock(a_stack.get(), topSelfObject.get(), functionSelfObject.get())) {
 			if (!a_callingFromTasklets) {
 				a_stack->state = Stack::State::kWaitingOnOtherStackForCall;
-				resolution.Settle(OP_ROLLBACK);
 				SuspendStack(a_stack, a_query, { .reason = SuspendReason::kObjectFree, .object = functionSelfObject });
 			} else {
-				resolution.Settle(OP_ROLLBACK);
 				QueueFunctionCall(a_stack, a_query);
 			}
 			return FunctionCallStatus::kStalled;
@@ -3096,13 +3104,9 @@ namespace Engine::BSScript::Internal
 					IFunction::CallResult callResult;
 					if (handOverToUpdateThread) {
 						if (!RunNativeOnUpdateThread(a_stack, function, callResult)) {
-							// The window closed between the check and the hand-over. Any retry can read a different receiver
+							// The window closed between the check and the hand-over. Retry may read a different receiver.
 							a_stack->PopFrame();
-							if (controlled) {
-								// The controller can select another receiver on retry.
-								releaseTakenLock();
-							}
-							resolution.Settle(OP_ROLLBACK);
+							releaseTakenLock();
 							QueueFunctionCall(a_stack, a_query);
 							return FunctionCallStatus::kStalled;
 						}
@@ -3175,7 +3179,6 @@ namespace Engine::BSScript::Internal
 				{
 					a_stack->state = Stack::State::kWaitingOnMemory;
 					releaseTakenLock();
-					resolution.Settle(OP_ROLLBACK);
 					SuspendStack(a_stack, a_query, { .reason = SuspendReason::kOther });
 					return FunctionCallStatus::kStalled;
 				}
@@ -3186,11 +3189,8 @@ namespace Engine::BSScript::Internal
 			}
 		}
 
-		if (controlled) {
-			// The controller can select another receiver on retry.
-			releaseTakenLock();
-		}
-		resolution.Settle(OP_ROLLBACK);
+		// Do not hold a separate receiver while a retry reacquires the caller.
+		releaseTakenLock();
 		QueueFunctionCall(a_stack, a_query);
 		return FunctionCallStatus::kStalled;
 	}
