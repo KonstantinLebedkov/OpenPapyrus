@@ -3,11 +3,6 @@
 #include "engine/TLSTaskFlagGuard.h"
 #include "engine/BSScript/Util.h"
 
-namespace
-{
-	const RE::BSFixedString NATIVE = "native";
-}
-
 namespace Engine::BSScript::Internal
 {
 	NativeFunctionStub::NativeFunctionStub(NativeFunctionStubData& data) :
@@ -52,7 +47,11 @@ namespace Engine::BSScript::Internal
 		return CallResult::kCompleted;
 	}
 
-	const BSFixedString& NativeFunctionStub::GetSourceFilename() const { return NATIVE; }
+	const BSFixedString& NativeFunctionStub::GetSourceFilename() const
+	{
+		static const BSFixedString native{ "native" };
+		return native;
+	}
 
 	bool NativeFunctionStub::TranslateIPToLineNumber([[maybe_unused]] std::uint32_t a_indexPtr, std::uint32_t& a_lineNumberOut) const
 	{

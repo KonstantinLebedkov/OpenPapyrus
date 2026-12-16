@@ -34,6 +34,18 @@ If a change is not marked `DIVERGENCE:`, the same change should exist in `refere
 
 ## Improvements/Changes
 
+### Optional synchronous control
+
+[ABI 3](../../docs/Control.md) adds provider-owned call selection, guarded continuation, object visits and VM snapshots. Update-window requests transport C++ exceptions back to the requesting worker. No control state is serialized. The reference VM is unchanged.
+
+### Synchronous lifecycle observers
+
+The [lifecycle API](../../docs/Lifecycle.md) pairs entry and exit on the executing thread. It snapshots terminal state before erasing a registered stack and delivers the notification after leaving the running-stack critical section. The engine retains control of dispatch and return values.
+
+### Native profiling
+
+The [native profiling interface](../../docs/Profiling.md) records dispatches, returns and explicit waits for opt-in observers. Producers copy metadata without calling subscribers. No serialization fields or VM layout changes are required.
+
 ### Tasklet decoupling
 
 Code: [`Tasklet/TaskletManager`](Tasklet), with the `DIVERGENCE:` sites in
@@ -220,9 +232,7 @@ therefore resolve about one per frame, and the polling itself costs CPU.
   could nest as deep as it is long. Wakes nest at most 50 deep per thread; waiters past that stay parked and the `Update` sweep resumes them (one per free
   object per frame, the same pace as before the events existed). That is up to 50 stacks resumed from one event in the extreme case, against one per frame in vanilla.
 - **Waiters hold no locks.** A stack that cannot lock the next object has already given back the one it held, so waking in any
-  order cannot deadlock. Before waiting for initialization, release the caller so the initializer can return to it.
-  Reacquire the caller before decoding a retry. A deferred native call drops any separate receiver lock because
-  the retried instruction can select a different receiver.
+  order cannot deadlock.
 
 **Saves:** the original `SaveGame` and `LoadGame` are still used, so saves stay compatible with and without the mod, and they read
 suspended stacks from the VM's original suspend queues. So `SaveGame` first moves every parked stack back into those queues
@@ -249,9 +259,10 @@ caller with `a_frameCompleted` false, so that no frame is popped. When the calle
 call came from a tasklet, the return is queued as a function message. Queued returns are always processed with
 `a_frameCompleted` true, so the *caller's* frame is popped instead, and the rest of the calling function silently never runs.
 
-**Engine:** only completed frames use the message queue. The return of an aborted call is parked in the `SuspendedStackManager` as
-`kWaitingOnOtherStackForReturnNoPop`, the state the update path already uses for this case, and the caller continues once its
-object is free.
+**Engine (Native API fork):** the tasklet marks aborted calls with
+`kWaitingOnOtherStackForReturnNoPop` before queueing. The update thread consumes that marker and retries the
+return with `a_frameCompleted` false. This keeps the caller intact and lets the update thread park it if the
+object is still busy. Upstream 1.1.1 parks aborted calls directly on the tasklet path.
 
 ### Update window
 

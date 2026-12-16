@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fomod>
+  <Name>Compatibility: Open Papyrus - Native API</Name>
+  <Author>nightfallstorm (Open Papyrus), EvilCreator (Native API)</Author>
+  <Version MachineVersion="0.3.8">0.3.8</Version>
+  <Description>Standalone modified Open Papyrus 1.1.1 with Native API 0.3.8 for Skyrim SE 1.7.104, SKSE64 2.3.1 and matching Address Library. Start a new game. Disable the original Open Papyrus and Papyrus Tweaks NG. Experimental build.</Description>
+</fomod>
