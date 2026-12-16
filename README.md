@@ -1,6 +1,6 @@
-# Open Papyrus 1.1.1 with Native API 0.3.7
+# Open Papyrus 1.1.1 with Native API 0.3.8
 
-This branch combines [Nightfallstorm/OpenPapyrus 1.1.1](https://github.com/Nightfallstorm/OpenPapyrus/commit/f22892e969b03c86c040ea86e4c9bc8a937cbb45) with the Native API, synchronous profiling and stack scheduling fixes. The API layout remains unchanged. The earlier Beta 1 binaries are based on 1.1.0. Build from this branch to use 1.1.1.
+This branch combines [Nightfallstorm/OpenPapyrus 1.1.1](https://github.com/Nightfallstorm/OpenPapyrus/commit/f22892e969b03c86c040ea86e4c9bc8a937cbb45) with the Native API, synchronous profiling and stack scheduling fixes. API 0.3.8 adds optional CPU profiling intervals while preserving existing ABI prefixes. The earlier Beta 1 binaries are based on 1.1.0. Build from this branch to use 1.1.1.
 
 ## Installation
 
@@ -12,9 +12,9 @@ Native plugins that hook the original VM may require updates. [Papyrus Profiler 
 
 ## Development
 
-Start with [OpenPapyrusAPI.h](include/OpenPapyrusAPI.h). Query the active VM, ABI, table size and capabilities before using optional fields. ABI 3 includes a checked replay query at byte 200. Its full table is 208 bytes on x64. Older table prefixes remain available.
+Start with [OpenPapyrusAPI.h](include/OpenPapyrusAPI.h). Query the active VM, ABI, table size and capabilities before using optional fields. ABI 3 includes a checked replay query at byte 200. The extended x64 table is 216 bytes. Read capabilities2 at offset 208 only after checking the table size. Older table prefixes remain available.
 
-- [Profiling](docs/Profiling.md) and [synchronous entry samples](docs/ProfileEntry.md)
+- [Profiling](docs/Profiling.md), [synchronous entry samples](docs/ProfileEntry.md) and [CPU intervals](docs/CpuSlices.md)
 - [Stack lifecycle](docs/Lifecycle.md) and [object and stack access](docs/StackAccess.md)
 - [Call control](docs/Control.md), [checked replay](docs/CheckedReplay.md) and [save admission](docs/SaveAdmission.md)
 

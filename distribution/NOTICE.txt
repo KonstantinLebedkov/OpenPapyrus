@@ -1,2 +1,2 @@
 Modified 2026-12-16. Open Papyrus 1.1.1 by nightfallstorm, https://github.com/Nightfallstorm/OpenPapyrus
-Native API 0.3.7 by EvilCreator. Includes checked native replay, WaitChain fixes, synchronous call entry observations, VM instrumentation, access guards, early save admission and delayed engine string initialization. GPLv3. Corresponding source supplied alongside as Compatibility-Open-Papyrus-Native-API-0.3.7-source.zip.
+Native API 0.3.8 by EvilCreator. Includes CPU profiling intervals, checked native replay, WaitChain fixes, synchronous call entry observations, VM instrumentation, access guards, early save admission and delayed engine string initialization. GPLv3. Source branch https://github.com/KonstantinLebedkov/OpenPapyrus/tree/native-api

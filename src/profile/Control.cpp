@@ -271,7 +271,7 @@ namespace OpenPapyrus::Control
 	{
 		static const auto api = [v2] {
 			OP_API_V3 table{ *reinterpret_cast<const OP_API_V2*>(v2), Register, Release, Visit, Snapshot, Group, WithStack, Bindings,
-				View, Metadata, Arrays, Resources, Stacks, Complete, nullptr, nullptr, nullptr };
+				View, Metadata, Arrays, Resources, Stacks, Complete, nullptr, nullptr, nullptr, OP_CAP2_CPU_SLICE };
 #if __has_include(<RE/N/NativeFunctionBase.h>)
 			// The standalone queue/stack test provider has no game SDK.
 			table.can_replay_void = Native::CanReplayVoid;

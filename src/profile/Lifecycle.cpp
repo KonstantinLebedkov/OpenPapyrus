@@ -51,7 +51,7 @@ namespace OpenPapyrus::Lifecycle
 		uint64_t RegisterListener(const OP_Listener* listener) noexcept
 		{
 			if (!listener || listener->size < sizeof(OP_Listener) || !listener->operations ||
-				(listener->operations & ~(uint32_t(OP_OPERATIONS) | uint32_t(OP_SCOPES) | OP_PROFILE_ENTRY)) || !listener->end ||
+				(listener->operations & ~(uint32_t(OP_OPERATIONS) | uint32_t(OP_SCOPES) | OP_PROFILE_ENTRY | OP_CPU_SLICE)) || !listener->end ||
 				((listener->operations & ~uint32_t(OP_TERMINAL)) && !listener->begin)) {
 				return 0;
 			}
@@ -162,8 +162,8 @@ namespace OpenPapyrus::Lifecycle
 		b.thread_id = GetCurrentThreadId();
 		b.work_id = ++lastWork;
 		b.ticket = { Generation(), 0, id, 0 };
-		// A point sample has no lifetime contract. Avoid allocating a ticket on the call path.
-		if (stack && operation != OP_PROFILE_ENTRY) {
+		// Profiling callbacks borrow frames without a lifetime ticket. Avoid allocating a ticket on the call path.
+		if (stack && operation != OP_PROFILE_ENTRY && operation != OP_CPU_SLICE) {
 			auto [it, added] = tickets.try_emplace(stack, b.ticket);
 			if (added) {
 				it->second.lifetime = ++lastLifetime;
@@ -181,7 +181,7 @@ namespace OpenPapyrus::Lifecycle
 	}
 
 	void Dispatch::Start(uint32_t operation, const void* vm, const void* stack, uint32_t id,
-		uint32_t depth, const void* self, const void* frame, const char* script, const char* function, uint64_t handle)
+		uint32_t depth, const void* self, const void* frame, const char* script, const char* function, uint64_t handle, uint32_t flags)
 	{
 		const bool profile = operation == OP_PROFILE_ENTRY;
 		const auto stamp = profile ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -190,6 +190,7 @@ namespace OpenPapyrus::Lifecycle
 		if (!count) {
 			return;
 		}
+		if (operation == OP_CPU_SLICE) event.boundary.flags = flags & OP_CPU_NATIVE;
 		const OP_Begin begin{ event.boundary, self, frame, script, function };
 		const OP_ScopeBegin scope{ begin, handle };
 		const OP_ProfileEntryBegin entry{ begin, stamp };
@@ -222,7 +223,7 @@ namespace OpenPapyrus::Lifecycle
 		event.current_generation = Generation();
 		event.status = status;
 		event.result = result;
-		event.boundary.flags = flags;
+		if (event.boundary.operation != OP_CPU_SLICE) event.boundary.flags = flags;
 		while (count) {
 			const auto& lease = leases[--count];
 			if (lease.index == UINT32_MAX) {

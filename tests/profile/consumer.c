@@ -43,7 +43,7 @@ int main(int argc, char** argv)
     uint64_t ticket = hooks->listen(&listener);
     assert(ticket && hooks->generation() && hooks->retire(ticket) == OP_DRAINED);
     const OP_API_V3* controls = (const OP_API_V3*)get(3);
-    _Static_assert(offsetof(OP_API_V3, visit_bindings) == 128 && sizeof(OP_API_V3) == 208 && sizeof(OP_Site) == 128, "ABI 3 layout");
+    _Static_assert(offsetof(OP_API_V3, visit_bindings) == 128 && offsetof(OP_API_V3, capabilities2) == 208 && sizeof(OP_API_V3) == 216 && sizeof(OP_Site) == 128, "ABI 3 layout");
     assert(controls && controls->v2.base.abi == 3 && controls->v2.base.size == sizeof(*controls));
     assert(controls->control && !controls->control(NULL) && controls->v2.listen && controls->v2.retire == hooks->retire);
     _Static_assert(sizeof(OP_Choice) == 72 && sizeof(OP_Controller) == 32, "control structures");

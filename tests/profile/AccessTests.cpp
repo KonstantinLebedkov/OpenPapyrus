@@ -122,7 +122,7 @@ static void Free()
 int main()
 {
 	api = reinterpret_cast<const OP_API_V3*>(GetOpenPapyrusAPI(3));
-	assert(api && api->v2.base.size == 208);
+	assert(api && api->v2.base.size == 216);
 	assert(api->visit_metadata(&machine, CheckView, nullptr) == OP_ACCESS_INVALID);
 	Control::Install(Group, nullptr, nullptr);
 	Control::InstallAccess(View, Metadata, Arrays);

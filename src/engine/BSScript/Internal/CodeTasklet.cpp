@@ -236,6 +236,19 @@ namespace Engine::BSScript::Internal
 		return result;
 	}
 
+	// Stack-local only. No state is retained in the tasklet on handoff.
+	struct CpuInterval {
+		OpenPapyrus::Lifecycle::Dispatch dispatch;
+		void start(VirtualMachine* vm, RE::BSScript::Stack* stack) {
+			if (!OpenPapyrus::Lifecycle::Enabled(OP_CPU_SLICE)) return;
+			const auto frame = stack->top;
+			const auto fn = frame ? frame->owningFunction.get() : nullptr;
+			dispatch.Start(OP_CPU_SLICE, vm, stack, stack->stackID, stack->frames, nullptr, frame,
+				fn ? fn->GetObjectTypeName().c_str() : nullptr, fn ? fn->GetName().c_str() : nullptr);
+		}
+		void stop() { dispatch.Finish(OP_OK); }
+	};
+
 	void CodeTasklet::Process()
 	{
 		OpenPapyrus::Control::Execution executionScope;
@@ -254,6 +267,8 @@ namespace Engine::BSScript::Internal
 			slice.Start(OP_PROCESS, vm, stack, stack->stackID, stack->frames, self.get(), frame);
 		}
 
+		CpuInterval cpu;
+		cpu.start(vm, stack);
 		BSBitReader instructionReader{nullptr, 0};
 
 		SetupFromStack(instructionReader);
@@ -275,12 +290,13 @@ namespace Engine::BSScript::Internal
 
 			if (this->stack->freezeState == Stack::FreezeState::kFreezing) {
 				this->topFrame->instructionPointer = instructionBitPosition;
+				cpu.stop();
 				vm->FreezeStack(BSTSmartPointer(stack));
 				break;
 			}
 
 			if (instructionBitPosition >= this->instructionDataBitCount) {
-				keepProcessing = ReturnValueAndResumeCaller(Variable(), instructionReader);
+				keepProcessing = ReturnValueAndResumeCaller(Variable(), instructionReader, cpu);
 			} else {
 				// switch 36 cases
 				switch (const auto opCode = static_cast<OpCode>(instructionReader.readRawBits(6))) // switch jump
@@ -405,12 +421,12 @@ namespace Engine::BSScript::Internal
 				case OpCode::kPROPGET:
 				case OpCode::kPROPSET:
 				{
-					keepProcessing = HandleCALL(instructionReader);
+					keepProcessing = HandleCALL(instructionReader, cpu);
 					break;
 				}
 				case OpCode::kRETURN:
 				{
-					keepProcessing = HandleRETURN(instructionReader);
+					keepProcessing = HandleRETURN(instructionReader, cpu);
 					break;
 				}
 				case OpCode::kSTRCAT:
@@ -452,7 +468,7 @@ namespace Engine::BSScript::Internal
 				{
 					FormatAndPostError(errorLogger, stack, ErrorLogger::Severity::kError, R"(Unimplemented opcode %u - aborting function)", opCode);
 					callFailed = true;
-					keepProcessing = ReturnValueAndResumeCaller(Variable(), instructionReader);
+					keepProcessing = ReturnValueAndResumeCaller(Variable(), instructionReader, cpu);
 				}
 				}
 			}
@@ -472,6 +488,7 @@ namespace Engine::BSScript::Internal
 
 				this->resumeReason = ResumeReason::kNotResumingNoIncrement;
 
+				cpu.stop();
 				vm->PushTask(this);
 
 				keepProcessing = false;
@@ -479,12 +496,14 @@ namespace Engine::BSScript::Internal
 		}
 	}
 
-	bool CodeTasklet::ReturnValueAndResumeCaller(const Variable& returnValue, BSBitReader& reader)
+	bool CodeTasklet::ReturnValueAndResumeCaller(const Variable& returnValue, BSBitReader& reader, CpuInterval& cpu)
 	{
 		stack->returnValue = returnValue;
+		cpu.stop();
 
 		if (stack->frames > 1) {
 			if (vm->AttemptFunctionReturn(BSTSmartPointer(stack), true, true)) {
+				cpu.start(vm, stack);
 				SetupFromStack(reader);
 				CompleteFunctionCall(reader);
 				return true; // KeepProcessing
@@ -1232,7 +1251,7 @@ namespace Engine::BSScript::Internal
 		}
 	}
 
-	bool CodeTasklet::HandleCALL(BSBitReader& reader)
+	bool CodeTasklet::HandleCALL(BSBitReader& reader, CpuInterval& cpu)
 	{
 		const auto callStartPosition = reader.getBitPosition(instructionDataStart) - 6;
 
@@ -1242,14 +1261,17 @@ namespace Engine::BSScript::Internal
 		BSTSmartPointer<IFuncCallQuery> a_query = BSTSmartPointer(this);
 		BSTSmartPointer<Stack>          stackPtr = BSTSmartPointer(stack); // TODO: Should stack be BSTSmartPointer over raw ptr?
 
+		cpu.stop();
 		switch (vm->AttemptFunctionCall(stackPtr, a_query, true)) {
 		case VirtualMachine::FunctionCallStatus::kRunning:
 		{
+			cpu.start(vm, stack);
 			SetupFromStack(reader);
 			return true;
 		}
 		case VirtualMachine::FunctionCallStatus::kComplete:
 		{
+			cpu.start(vm, stack);
 			reader.seek(instructionDataStart, callStartPosition);
 			CompleteFunctionCall(reader);
 			return true;
@@ -1265,7 +1287,7 @@ namespace Engine::BSScript::Internal
 		}
 	}
 
-	bool CodeTasklet::HandleRETURN(BSBitReader& reader)
+	bool CodeTasklet::HandleRETURN(BSBitReader& reader, CpuInterval& cpu)
 	{
 		ByteCode::Argument destinationArg{};
 		Variable           returnValue{};
@@ -1278,7 +1300,7 @@ namespace Engine::BSScript::Internal
 			returnValue.SetNone();
 		}
 
-		bool keepProcessing = ReturnValueAndResumeCaller(returnValue, reader);
+		bool keepProcessing = ReturnValueAndResumeCaller(returnValue, reader, cpu);
 
 		return keepProcessing;
 	}

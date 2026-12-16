@@ -61,7 +61,7 @@ int main()
 	assert(hook.Install(site, Route, notify, reserve, write, Admission::Flush));
 	Admission::probe.store(probe);
 	api = query();
-	assert(api != before && !before->begin_change && api->v2.base.size == 208);
+	assert(api != before && !before->begin_change && api->v2.base.size == 216);
 	assert((api->v2.base.capabilities & OP_CAP_SAVE_ADMISSION) && api->begin_change && api->end_change);
 	auto begin = api->begin_change;
 	auto end = api->end_change;

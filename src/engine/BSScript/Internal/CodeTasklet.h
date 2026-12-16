@@ -10,6 +10,7 @@ namespace Engine::BSScript::Internal
 	using BSBitReader = RE::BSScript::BSBitReader;
 	using Argument = RE::BSScript::ByteCode::Argument;
 
+	struct CpuInterval;
 	class CodeTasklet : public RE::BSScript::Internal::IFuncCallQuery
 	{
 	public:
@@ -71,7 +72,7 @@ namespace Engine::BSScript::Internal
 
 		void Process();
 
-		bool ReturnValueAndResumeCaller(const RE::BSScript::Variable& returnValue, BSBitReader& reader);
+		bool ReturnValueAndResumeCaller(const RE::BSScript::Variable& returnValue, BSBitReader& reader, CpuInterval& cpu);
 
 		void CompleteFunctionCall(BSBitReader& reader);
 
@@ -119,9 +120,9 @@ namespace Engine::BSScript::Internal
 
 		void HandleJMPIfFalse(BSBitReader& reader) const;
 
-		bool HandleCALL(BSBitReader& reader);
+		bool HandleCALL(BSBitReader& reader, CpuInterval& cpu);
 
-		bool HandleRETURN(BSBitReader& reader);
+		bool HandleRETURN(BSBitReader& reader, CpuInterval& cpu);
 
 		void HandleSTRCAT(BSBitReader& reader) const;
 

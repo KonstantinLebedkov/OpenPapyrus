@@ -37,7 +37,7 @@ static void check(Function* fn,bool ok,int raw=0,bool stale=false,bool replaced=
 }
 int main(){
 	auto api=reinterpret_cast<const OP_API_V3*>(GetOpenPapyrusAPI(3));
-	assert(api && api->v2.base.size==208 && (api->v2.base.capabilities&OP_CAP_CHECKED_REPLAY));
+	assert(api && api->v2.base.size==216 && (api->v2.base.capabilities&OP_CAP_CHECKED_REPLAY));
 	auto ask=api->can_replay_void;
 	assert(ask && !ask(nullptr));
 	Game game;

@@ -465,6 +465,14 @@ namespace Engine::BSScript::Internal
 					nullptr, stack->top, fn->GetObjectTypeName().c_str(), fn->GetName().c_str());
 				entry.Finish(OP_OK);
 			}
+			if (lifecycle::Enabled(OP_CPU_SLICE) && fn->GetIsNative()) {
+				lifecycle::Dispatch cpu;
+				cpu.Start(OP_CPU_SLICE, vm, stack.get(), stack->stackID, stack->frames, nullptr,
+					stack->top, fn->GetObjectTypeName().c_str(), fn->GetName().c_str(), 0, OP_CPU_NATIVE);
+				const auto result = fn->Call(stack, logger, reinterpret_cast<RE::BSScript::Internal::VirtualMachine*>(vm), tasklet);
+				cpu.Finish(OP_OK, static_cast<int32_t>(result));
+				return result;
+			}
 			return fn->Call(stack, logger, reinterpret_cast<RE::BSScript::Internal::VirtualMachine*>(vm), tasklet);
 		};
 		// DIVERGENCE: Gate both direct and update-window calls before native side effects.
