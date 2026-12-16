@@ -44,6 +44,7 @@ namespace Engine::BSScript::Internal::UpdateWindow
 		RE::BSScript::IFunction::CallResult             result{};
 		Request*                                        next{ nullptr };  // link while queued, only touched before the push and after the pop
 		std::atomic<std::uint32_t>                      state{ kPending };
+		bool held{};  // Published with result to the requesting worker
 		std::exception_ptr failure{};  // DIVERGENCE: propagate native exceptions to the requesting worker
 	};
 

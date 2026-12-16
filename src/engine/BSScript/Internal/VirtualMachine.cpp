@@ -454,7 +454,7 @@ namespace Engine::BSScript::Internal
 
 	// DIVERGENCE: Both dispatch paths report the actual invocation on its executing thread.
 	static IFunction::CallResult ObserveCall(VirtualMachine* vm, const BSTSmartPointer<Stack>& stack,
-		IFunction* fn, ErrorLogger* logger, bool tasklet)
+		IFunction* fn, ErrorLogger* logger, bool tasklet, bool& held)
 	{
 		auto invoke = [&] {
 			// Both routes reach this point after any hold/replay decision. The
@@ -502,6 +502,7 @@ namespace Engine::BSScript::Internal
 				site.args = &frame->GetStackFrameVariable(0, frame->GetPageForFrame());
 			}
 			const auto action = gate.Select(site);
+			held = action == OP_HOLD;
 			if (action == OP_REPLAY_VOID) {
 				const auto saved = static_cast<IFunction::CallResult>(gate.choice.native_result);
 				if (!frame || stack->top != frame || frame->owningFunction.get() != fn ||
@@ -2850,6 +2851,21 @@ namespace Engine::BSScript::Internal
 		}
 #endif
 
+		// A retry decodes the call again. Member operands belong to the
+		// caller, whose ownership was released while it was parked.
+		if (a_stack->top && a_stack->top->self.IsObject()) {
+			const auto caller = a_stack->top->self.GetObject();
+			if (caller && caller->GetOwningStack() != a_stack.get() && !caller->TryLockToStack(a_stack.get())) {
+				if (a_callingFromTasklets) {
+					QueueFunctionCall(a_stack, a_query);
+				} else {
+					a_stack->state = Stack::State::kWaitingOnOtherStackForCall;
+					SuspendStack(a_stack, a_query, { .reason = SuspendReason::kObjectFree, .object = caller });
+				}
+				return FunctionCallStatus::kStalled;
+			}
+		}
+
 		// Check 1: No call information
 		if (a_query == nullptr || !a_query->GetFunctionCallInfo(callType, objectTypeInfo, fnName, functionSelf, args)) {
 			FormatAndPostError(errorLogger, a_stack, Severity::kError, "Unable to obtain function call information - returning None");
@@ -3101,7 +3117,7 @@ namespace Engine::BSScript::Internal
 			switch (a_stack->PushFrame(function, objectTypeInfo, functionSelf, args)) {
 			case IMemoryPagePolicy::AllocationStatus::kSuccess:
 				{
-					IFunction::CallResult callResult;
+					NativeCallResult callResult{};
 					if (handOverToUpdateThread) {
 						if (!RunNativeOnUpdateThread(a_stack, function, callResult)) {
 							// The window closed between the check and the hand-over. Retry may read a different receiver.
@@ -3116,12 +3132,12 @@ namespace Engine::BSScript::Internal
 						}
 						// DIVERGENCE: Optional read-only profiling.
 						ProfileEntry(*a_stack, *function);
-						callResult = ObserveCall(this, a_stack, function.get(), errorLogger, a_callingFromTasklets);
+						callResult.status = ObserveCall(this, a_stack, function.get(), errorLogger, a_callingFromTasklets, callResult.held);
 					}
 
-					resolution.Settle(callResult == IFunction::CallResult::kFailedRetry ? OP_ROLLBACK :
-						callResult == IFunction::CallResult::kFailedAbort ? OP_ABORTED : OP_COMMIT, static_cast<int32_t>(callResult));
-					switch (callResult) {
+					resolution.Settle(callResult.status == IFunction::CallResult::kFailedRetry ? OP_ROLLBACK :
+						callResult.status == IFunction::CallResult::kFailedAbort ? OP_ABORTED : OP_COMMIT, static_cast<int32_t>(callResult.status));
+					switch (callResult.status) {
 					case IFunction::CallResult::kCompleted:
 						{
 							if (AttemptFunctionReturn(a_stack, true, a_callingFromTasklets)) {
@@ -3150,7 +3166,13 @@ namespace Engine::BSScript::Internal
 								profile::Record(OP_RETURN, a_stack->stackID, a_stack->frames, OP_RETRY);
 							}
 							a_stack->PopFrame();
-							releaseTakenLock();
+							// A controller may depend on another stack entering the caller.
+							// Use the actual gate decision even if the listener has since retired.
+							if (functionSelfObject && (callResult.held || controlled)) {
+								functionSelfObject->UnlockFromStack(a_stack.get());
+							} else {
+								releaseTakenLock();
+							}
 							a_stack->state = Stack::State::kRetryCall;
 							SuspendStack(a_stack, a_query, { .reason = SuspendReason::kOther });
 							return FunctionCallStatus::kStalled;
@@ -3990,7 +4012,7 @@ namespace Engine::BSScript::Internal
 	}
 
 	// Tasklet worker side. The callee frame is already pushed. Returns false (nothing pushed) when the window is closed
-	bool VirtualMachine::RunNativeOnUpdateThread(const BSTSmartPointer<Stack>& a_stack, const BSTSmartPointer<IFunction>& a_function, IFunction::CallResult& a_resultOut)
+	bool VirtualMachine::RunNativeOnUpdateThread(const BSTSmartPointer<Stack>& a_stack, const BSTSmartPointer<IFunction>& a_function, NativeCallResult& a_resultOut)
 	{
 		UpdateWindow::Request request{ .stack = a_stack, .function = a_function.get() };
 
@@ -4024,7 +4046,7 @@ namespace Engine::BSScript::Internal
 		if (request.failure) {
 			std::rethrow_exception(request.failure);
 		}
-		a_resultOut = request.result;
+		a_resultOut = { request.result, request.held };
 		return true;
 	}
 
@@ -4054,7 +4076,7 @@ namespace Engine::BSScript::Internal
 					compatibilityHelper.NoteFunctionCall(request->function, request->stack);
 					// DIVERGENCE: Optional read-only profiling.
 					ProfileEntry(*request->stack, *request->function);
-					request->result = ObserveCall(this, request->stack, request->function, errorLogger, false);
+					request->result = ObserveCall(this, request->stack, request->function, errorLogger, false, request->held);
 				}
 			} catch (...) {
 				request->failure = std::current_exception();
