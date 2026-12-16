@@ -935,7 +935,7 @@ namespace Engine::BSScript
 			return false;
 		}
 
-		auto newTable = RE::BSScript::Internal::VDescTable(a_this->paramNameArray.size(), a_this->localNameArray.size());
+		auto newTable = RE::BSScript::Internal::VDescTable(static_cast<std::uint16_t>(a_this->paramNameArray.size()), static_cast<std::uint16_t>(a_this->localNameArray.size()));
 		for (uint32_t i = 0; i < newTable.paramCount; i++) {
 			newTable.entries[i].first = a_this->paramNameArray[i];
 
@@ -944,7 +944,7 @@ namespace Engine::BSScript
 			}
 		}
 
-		for (uint32_t i = 0; i < newTable.totalEntries - newTable.paramCount; i++) {
+		for (uint32_t i = 0; i < static_cast<std::uint32_t>(newTable.totalEntries - newTable.paramCount); i++) {
 			newTable.entries[newTable.paramCount + i].first = a_this->localNameArray[i];
 
 			if (!a_functor->ConvertVariableType(&a_this->localTypeArray[i], newTable.entries[newTable.paramCount + i].second)) {

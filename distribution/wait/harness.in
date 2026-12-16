@@ -62,7 +62,7 @@ struct VirtualMachine{
  void QueueFunctionCall(S a,Obj b){calls.push({a,b});}
  void QueueReturn(S a){returns.push(a);}
  void SuspendStack(S a,Obj b,SuspendedStackManager::SuspendDetails c){suspendedStackManager.SuspendStack({a,b},c);}
- bool AttemptFunctionReturn(const S&,bool,bool);
+ bool AttemptFunctionReturn(const S&,bool,bool,bool=true);
  FunctionCallStatus call(S a_stack,Obj a_query,bool a_callingFromTasklets=false){
  @retry@
  Variable functionSelf{a_query};bool selfIsNull=false;
@@ -235,7 +235,22 @@ void deferred(bool hand1,bool hand2,bool changed,bool controlled){
  A->UnlockFromStack(b.get());assert(!a->refs&&!b->refs);
 }
 
+void latentWake(){
+ VM vm;auto& m=vm.suspendedStackManager;
+ auto obj=make_shared<Object>();auto owner=make_shared<Stack>(),waiter=make_shared<Stack>();
+ Frame top{{obj}},caller{{nullptr}};owner->top=&top;owner->frames=1;waiter->top=&caller;waiter->frames=1;
+ assert(obj->TryLockToStack(owner.get()));
+ vm.call(waiter,obj);
+ assert(!waiter->entered&&m.GetCurrentSuspendedStackCount()==1);
+ vm.AttemptFunctionReturn(owner,true,false,false);
+ assert(!waiter->entered&&!obj->GetOwningStack());
+ m.Update(false);
+ assert(waiter->entered==1&&obj->GetOwningStack()==waiter.get());
+ obj->UnlockFromStack(waiter.get());
+ puts("latent return defers wake until update OK");
+}
 int main(){
+ if(FIXED)latentWake();
  for(int i=0;i<16;i++)deferred(i&1,i&2,i&4,i&8);
  puts("16 crossed deferrals: closed window, failed handover, changed receiver, controllers on/off OK");
  aborted();if(FIXED){drop();race();}

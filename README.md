@@ -1,14 +1,14 @@
-# Open Papyrus with Native API 0.3.7 (beta)
+# Open Papyrus 1.1.1 with Native API 0.3.7
 
-This fork adds a C API for SKSE plugins and fixes several stack scheduling issues in Open Papyrus 1.1.0. It is based on [Nightfallstorm/OpenPapyrus at 05a3ada](https://github.com/Nightfallstorm/OpenPapyrus/commit/05a3ada071fdcde7d416bade1734d42ed8b994e2). Later upstream changes, including 1.1.1, are outside this beta.
+This branch combines [Nightfallstorm/OpenPapyrus 1.1.1](https://github.com/Nightfallstorm/OpenPapyrus/commit/f22892e969b03c86c040ea86e4c9bc8a937cbb45) with the Native API, synchronous profiling and stack scheduling fixes. The API layout remains unchanged. The earlier Beta 1 binaries are based on 1.1.0. Build from this branch to use 1.1.1.
 
 ## Installation
 
 1. Use Skyrim Special Edition for Windows x64, runtime **1.7.104**, SKSE64 **2.3.1**, and the matching Address Library.
-2. Disable the original Open Papyrus and Papyrus Tweaks NG. Install the [beta game archive](https://github.com/KonstantinLebedkov/OpenPapyrus/releases/download/v1.1.0-native-api.0.3.7-beta.1/Compatibility-Open-Papyrus-Native-API-0.3.7-AE-1.7.104.zip) with your mod manager. This is a complete replacement.
-3. Finish deployment and restart the game. Start a **new game** in a separate test profile. Keep existing saves backed up.
+2. Disable the original Open Papyrus and Papyrus Tweaks NG. Use the replacement SKSE/Plugins/OpenPapyrus.dll and the matching PapyrusVM scripts from this build.
+3. Restart the game. Start a **new game** in a separate test profile. Keep existing saves backed up.
 
-Native plugins that hook the original VM may require updates. A profiler is optional. The full-entry backend requires a compatible client.
+Native plugins that hook the original VM may require updates. [Papyrus Profiler Unified](https://github.com/KonstantinLebedkov/PapyrusProfiler/tree/open-papyrus-v1.3.2) is an optional full-entry client.
 
 ## Development
 
@@ -18,7 +18,7 @@ Start with [OpenPapyrusAPI.h](include/OpenPapyrusAPI.h). Query the active VM, AB
 - [Stack lifecycle](docs/Lifecycle.md) and [object and stack access](docs/StackAccess.md)
 - [Call control](docs/Control.md), [checked replay](docs/CheckedReplay.md) and [save admission](docs/SaveAdmission.md)
 
-Use the [complete source archive](https://github.com/KonstantinLebedkov/OpenPapyrus/releases/download/v1.1.0-native-api.0.3.7-beta.1/Compatibility-Open-Papyrus-Native-API-0.3.7-source.zip) for the Windows beta build. Extract to a short path and follow [BUILD.md](distribution/BUILD.md). The archive includes the matching CommonLibSSE sources and build files. To build changes from this branch, replace the extracted OpenPapyrus directory with a checkout of this repository and copy the contents of distribution to its parent directory.
+For the matching dependencies, download the [Beta 1 source archive](https://github.com/KonstantinLebedkov/OpenPapyrus/releases/download/v1.1.0-native-api.0.3.7-beta.1/Compatibility-Open-Papyrus-Native-API-0.3.7-source.zip). Extract it to a short path. Replace the extracted OpenPapyrus directory with this checkout, then copy the contents of its distribution directory to the parent directory, overwriting the 1.1.0 build files. Follow [BUILD.md](distribution/BUILD.md) using the outer CMake project.
 
 The upstream project description follows. Its build instructions describe the original engine.
 
@@ -68,6 +68,8 @@ Everything below is a deliberate difference between `engine` and Skyrim's own be
 - **Larger dynamic arrays.** The size limit for arrays created in scripts (`new T[n]`, the `ARRAY_CREATE` opcode) is raised
   from 128 to 65,536 elements. Vanilla already allows larger arrays from initialized properties and saves; only the
   runtime check on the opcode was this small. See the [engine README](src/engine/README.md#dynamic-array-size-cap).
+- **Integer division by -1 does not crash.** In vanilla, `-2147483648 / -1` and `-2147483648 % -1` crash the game. The engine returns
+    `-2147483648` and 0. See the [engine README](src/engine/README.md#integer-division-by--1).
 - **Stack depth cap.** A call made when a stack already has 2,000 frames is refused with a "Stack overflow" error and
     returns `None` to the caller. Vanilla has no depth limit; runaway recursion is bounded only by the stack memory
     budget. See the [engine README](src/engine/README.md#stack-depth-cap).
@@ -81,6 +83,10 @@ Everything below is a deliberate difference between `engine` and Skyrim's own be
     soon as a function call or return frees the object's lock, with a per-frame sweep as the fallback for releases it cannot
     see. Saves are unchanged: parked stacks are moved back to the vanilla queues before `SaveGame`. See the
     [engine README](src/engine/README.md#event-based-stack-suspension).
+- **Aborted calls no longer end the caller.** In vanilla, when a script's call fails (a missing function, for example) while another
+    stack holds the lock of the script's object, the queued return can pop the caller's frame instead, and the rest of the calling
+    function silently never runs. The engine keeps the two cases apart and the caller continues. See the
+    [engine README](src/engine/README.md#aborted-calls-on-a-worker).
 - **Update window.** In vanilla, a script that calls a native which cannot run on a tasklet worker (most gameplay natives, such
     as `Game.GetPlayer` or `ObjectReference.GetItemCount`) is parked and gets one such call per `Update`, about one per frame.
     The engine lets workers hand those calls to the update thread while `Update` runs: the update thread opens a window at
@@ -107,9 +113,15 @@ Everything below is a deliberate difference between `engine` and Skyrim's own be
     saying which function was called or what was passed. The engine logs one error per failed call that names the
     function with its full signature and lists the argument types it received. See the
     [engine README](src/engine/README.md#argument-validation-message).
+- **Missing functions and parents do not crash.** In vanilla, calling a global function that does not exist through
+    `DispatchStaticCall` (used by the game and plugins), or a parent call from a script that no longer has a parent, crashes the
+    game. The engine logs an error instead. See the [engine README](src/engine/README.md#missing-functions-and-parents).
 - **Stack ID 0 is never used.** In vanilla, the first stack created after a VM reset or new game gets ID 0. The engine
     skips that ID so that `PapyrusVM.ShallowClone`, which returns 0 to the clone and the clone's stack ID to the original
     stack, can always tell the two apart. See the [engine README](src/engine/README.md#stack-id-0-reserved).
+- **Frozen stacks are not lost.** In vanilla, a script that was frozen for a save or load is dropped for good when its object is
+    locked by another stack at the moment it should resume. The engine keeps it and retries on the next `Update`. See the
+    [engine README](src/engine/README.md#thawing-after-a-save-or-load).
 - **Larger delayed-call pools.** In vanilla, `SkyrimVM` queues delayed native calls (`RemoveItem`, `MoveTo`, `SetPosition`,
     `DropObject`, and others that must run at a render-safe point) in four queues that each take their nodes from a pool of
     only 512 entries, with no overflow. When more than 512 are pending in a frame, the push fails, so a latent call such as
@@ -137,10 +149,47 @@ Everything below is a deliberate difference between `engine` and Skyrim's own be
     The engine locks the array that contains the element, so stores and reads use the same lock. See the
     [engine README](src/engine/README.md#array-element-stores).
 \n
+- **Array comparisons cannot deadlock.** In vanilla, two scripts comparing the same two arrays in opposite order can each hold one
+    array's lock and wait for the other forever. The engine always locks them in the same order. See the
+    [engine README](src/engine/README.md#array-comparison-lock-order).
 - **Round-robin cleanup keeps going after an erase.** In vanilla, the per-frame sweeps that release detached objects and unreferenced
     arrays stop after a single erase when it happens at the starting position, so a backlog drains at about one entry per frame and the
     rest of the cleanup budget goes unused (the bug the GC Bug Fix mod patches). The engine examines every entry that was present at the
     start of the sweep exactly once, within the same time budget. See the [engine README](src/engine/README.md#round-robin-cleanup).
+
+## Building
+
+OpenPapyrus needs the [`virtualmachine-re`](https://github.com/Nightfallstorm/CommonLibSSE/tree/virtualmachine-re) branch of
+CommonLibSSE-NG, with its submodules, and [vcpkg](https://github.com/microsoft/vcpkg). Copy `local-env-TEMPLATE.cmake` to
+`local-env.cmake` and fill in both paths.
+
+The branch is temporary, its changes are planned to go upstream
+([#2](https://github.com/Nightfallstorm/OpenPapyrus/issues/2)).
+
+**Windows:** install Visual Studio with the "Desktop development with C++" workload (and "C++ Clang tools" for the `clangcl`
+presets), then run from an *x64 Native Tools Command Prompt*:
+
+```
+cmake --preset build-relwithdebinfo-windows-msvc-flatrim
+cmake --build --preset relwithdebinfo-windows-msvc-flatrim
+```
+
+`cmake --list-presets` shows the others (VR, debug, clang-cl).
+
+**Bundle:** every build creates a zip file for Nexus or mod organizers for easy install:
+
+```
+build/<preset>/bundle/Open Papyrus X.Y.Z/
+├── SKSE/Plugins/OpenPapyrus.dll
+├── SKSE/Plugins/OpenPapyrus.pdb
+├── Scripts/PapyrusVM.pex
+└── Scripts/Source/PapyrusVM.psc
+build/Open Papyrus X.Y.Z.zip
+```
+
+The VR build creates `Open Papyrus VR X.Y.Z` instead. The bundle and the zip are rebuilt from scratch every time
+
+**Linux:** see [linux-cross-compile](linux-cross-compile/README.md).
 
 ## Contributing
 

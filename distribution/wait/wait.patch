@@ -118,7 +118,7 @@
  		resolution.Settle(OP_ROLLBACK);
  		QueueFunctionCall(a_stack, a_query);
  		return FunctionCallStatus::kStalled;
-@@ -3247,11 +3260,20 @@
+@@ -3247,12 +3260,21 @@
  			}
  		} };
  
@@ -138,6 +138,7 @@
 +			}
  			QueueReturn(a_stack);
  		} else {
+ 			// Another thread can resume the stack once it is parked, do not touch it afterwards
  			a_stack->state = a_frameCompleted ? Stack::State::kWaitingOnOtherStackForReturn : Stack::State::kWaitingOnOtherStackForReturnNoPop;
 @@ -3325,7 +3347,11 @@
  				}

@@ -74,8 +74,10 @@ namespace
 				return -1;
 			}
 
-			BSSpinLockGuard leftGuard(leftArray->getLock());
-			BSSpinLockGuard rightGuard(rightArray->getLock()); // released first, as in the engine
+			// DIVERGENCE: Lock in address order, so `a == b` and `b == a` on two stacks cannot deadlock
+			const bool      leftFirst = std::less{}(leftArray.get(), rightArray.get());
+			BSSpinLockGuard firstGuard((leftFirst ? leftArray : rightArray)->getLock());
+			BSSpinLockGuard secondGuard((leftFirst ? rightArray : leftArray)->getLock());
 
 			std::int32_t result = 0;
 			for (std::uint32_t i = 0; i < leftArray->size() && result == 0; ++i) {
@@ -163,14 +165,14 @@ namespace Engine::BSScript::Internal
 		switch (opCode) {
 		case OpCode::kCALLMETHOD:
 		{
-			argCount = instructionReader.readRawBits(9);
+			argCount = static_cast<std::uint32_t>(instructionReader.readRawBits(9));
 			a_callType = CallType::kMember;
 			readNameAndObject();
 			break;
 		}
 		case OpCode::kCALLPARENT:
 		{
-			argCount = instructionReader.readRawBits(9);
+			argCount = static_cast<std::uint32_t>(instructionReader.readRawBits(9));
 			a_callType = CallType::kMember;
 			result = nameArg.ReadFromBitStream(instructionReader, localVarBitCount, memberVarBitCount);
 			a_obj = topFrame->self;
@@ -180,7 +182,7 @@ namespace Engine::BSScript::Internal
 		}
 		case OpCode::kCALLSTATIC:
 		{
-			argCount = instructionReader.readRawBits(9);
+			argCount = static_cast<std::uint32_t>(instructionReader.readRawBits(9));
 			a_callType = CallType::kStatic;
 			a_obj = Variable();
 
@@ -832,7 +834,8 @@ namespace Engine::BSScript::Internal
 				const std::int32_t leftValue = leftVar.GetSInt();
 				const std::int32_t rightValue = rightVar.GetSInt();
 
-				destinationVar.SetSInt(leftValue / rightValue);
+				// DIVERGENCE: INT_MIN / -1 crashes Skyrim, wrap around instead
+				destinationVar.SetSInt(rightValue == -1 ? static_cast<std::int32_t>(0u - static_cast<std::uint32_t>(leftValue)) : leftValue / rightValue);
 
 				StoreVariable(destinationArg, destinationVar, false, false, 0);
 			}
@@ -893,7 +896,8 @@ namespace Engine::BSScript::Internal
 				const std::int32_t leftValue = leftVar.GetSInt();
 				const std::int32_t rightValue = rightVar.GetSInt();
 
-				destinationVar.SetSInt(leftValue % rightValue);
+				// DIVERGENCE: INT_MIN % -1 crashes Skyrim, the remainder is always 0
+				destinationVar.SetSInt(rightValue == -1 ? 0 : leftValue % rightValue);
 
 				StoreVariable(destinationArg, destinationVar, false, false, 0);
 			}
@@ -1194,7 +1198,7 @@ namespace Engine::BSScript::Internal
 
 	void CodeTasklet::HandleJMP(BSBitReader& reader) const
 	{
-		const std::uint64_t relativeJumpValue = reader.readRawBits(jumpBitCount);
+		const auto relativeJumpValue = static_cast<std::uint32_t>(reader.readRawBits(jumpBitCount));
 		reader.seek(instructionDataStart, relativeJumpValue);
 	}
 
@@ -1204,7 +1208,7 @@ namespace Engine::BSScript::Internal
 		auto       value = Variable();
 		const bool resolved = arg.ReadFromBitStream(reader, localVarBitCount, memberVarBitCount);
 
-		const std::uint64_t jumpAmount = reader.readRawBits(jumpBitCount);
+		const auto jumpAmount = static_cast<std::uint32_t>(reader.readRawBits(jumpBitCount));
 
 		if (resolved && ConvertArgumentToVariable(arg, value)) {
 			if (value.IsTruthyValue()) {
@@ -1219,7 +1223,7 @@ namespace Engine::BSScript::Internal
 		auto       value = Variable();
 		const bool resolved = arg.ReadFromBitStream(reader, localVarBitCount, memberVarBitCount);
 
-		const std::uint64_t jumpAmount = reader.readRawBits(jumpBitCount);
+		const auto jumpAmount = static_cast<std::uint32_t>(reader.readRawBits(jumpBitCount));
 
 		if (resolved && ConvertArgumentToVariable(arg, value)) {
 			if (!value.IsTruthyValue()) {
@@ -2015,7 +2019,7 @@ namespace Engine::BSScript::Internal
 
 			if (instructionsStart) {
 				// TODO: This narrow conversion for jumpBitCount is odd, worth validating
-				this->jumpBitCount = topOwningFunction->instructions.jumpTargetBitCount;
+				this->jumpBitCount = static_cast<std::int8_t>(topOwningFunction->instructions.jumpTargetBitCount);
 				this->localVarBitCount = topOwningFunction->instructions.localVariableBitCount;
 				this->memberVarBitCount = topOwningFunction->instructions.memberVariableBitCount;
 				this->instructionDataBitCount = topOwningFunction->instructions.numInstructionBits;

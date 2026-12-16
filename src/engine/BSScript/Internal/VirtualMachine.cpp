@@ -1174,7 +1174,7 @@ namespace Engine::BSScript::Internal
 	void VirtualMachine::CalculateFullReloadList(BSTSet<BSFixedString>& a_changedClasses, BSScrapArray<BSFixedString>& a_reloadList) const
 	{
 		TLSTaskFlagGuard guard(TLSTaskFlagGuard::unk14);
-		BSSpinLockGuard  lock(typeInfoLock);
+		BSSpinLockGuard  typeInfoGuard(typeInfoLock);
 
 		ReloadListBuilder builder(*this, &objectTypeMap, a_changedClasses, a_reloadList);
 		builder.BuildNodeTable();
@@ -1664,9 +1664,12 @@ namespace Engine::BSScript::Internal
 
 		BSTSmartPointer<IFunction> method = nullptr;
 
-		// NOTE: Skyrim does not check the lookup result or method not being nullptr.
-		// This seems like a real oversight/bug, but keeping as-is to match Skyrim
+		// DIVERGENCE: Skyrim does not check the lookup result and crashes when the function is not found
 		type->LookupStaticFunction(a_fnName, method, true);
+		if (method == nullptr) {
+			FormatAndPostErrorNoStack(errorLogger, Severity::kError, "error: Static function %s not found on object %s, call ignored.", a_fnName.c_str(), a_className.c_str());
+			return false;
+		}
 		if (method->GetIsEmpty()) {
 			// Method is empty/stub, call with None result
 			if (a_result != nullptr) {
@@ -1903,7 +1906,8 @@ namespace Engine::BSScript::Internal
 		stack->state = Stack::State::kRunning;
 		stack->returnValue = a_val;
 
-		AttemptFunctionReturn(stack, true, false);
+		// DIVERGENCE: Do not wake waiters here, the caller's locks and `runningStacksLock` may be held. The `Update` sweep wakes them
+		AttemptFunctionReturn(stack, true, false, false);
 	}
 
 	ErrorLogger*           VirtualMachine::GetErrorLogger() { return errorLogger; }
@@ -2811,6 +2815,10 @@ namespace Engine::BSScript::Internal
 			a_stack->returnValue = Variable();
 			return AttemptFunctionReturn(a_stack, false, a_callingFromTasklets) ? FunctionCallStatus::kComplete : FunctionCallStatus::kStalled;
 		};
+		// DIVERGENCE: Skyrim crashes in its error messages when the type is null
+		const auto typeName = [&] {
+			return objectTypeInfo != nullptr ? objectTypeInfo->GetName() : "<unknown object>";
+		};
 		// ---------------- Guard checks before calling function -----------------------------
 
 		// DIVERGENCE: Early-return when stack depth hits over 2000 frames
@@ -2946,7 +2954,7 @@ namespace Engine::BSScript::Internal
 
 		// Check 3: Call on invalid object
 		if (!selfIsNull && !functionSelf.GetObject()->valid) {
-			FormatAndPostError(errorLogger, a_stack, Severity::kError, "%s.%s() being called on an invalid object, aborting function call", objectTypeInfo->GetName(), fnName.c_str());
+			FormatAndPostError(errorLogger, a_stack, Severity::kError, "%s.%s() being called on an invalid object, aborting function call", typeName(), fnName.c_str());
 			resolution.Settle(OP_ROLLBACK);
 			return failCall();
 		}
@@ -3026,7 +3034,7 @@ namespace Engine::BSScript::Internal
 		case IFuncCallQuery::CallType::kMember:
 			{
 				if (!GetMemberMethod(objectTypeInfo, fnName, functionSelf.GetObject()->currentState, targetTypeInfo, function)) {
-					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Method %s not found on %s. Aborting call and returning None", fnName.c_str(), objectTypeInfo->GetName());
+					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Method %s not found on %s. Aborting call and returning None", fnName.c_str(), typeName());
 					return abortCall();
 				}
 				functionSelf.SetObject(functionSelf.GetObject(), targetTypeInfo->GetRawType());
@@ -3034,10 +3042,12 @@ namespace Engine::BSScript::Internal
 			}
 		case IFuncCallQuery::CallType::kStatic:
 			{
-				objectTypeInfo->LookupStaticFunction(fnName, function, true);
+				if (objectTypeInfo != nullptr) {
+					objectTypeInfo->LookupStaticFunction(fnName, function, true);
+				}
 
 				if (function == nullptr) {
-					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Static function %s not found on object %s. Aborting call and returning None", fnName.c_str(), objectTypeInfo->GetName());
+					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Static function %s not found on object %s. Aborting call and returning None", fnName.c_str(), typeName());
 					return abortCall();
 				}
 				break;
@@ -3047,7 +3057,7 @@ namespace Engine::BSScript::Internal
 			{
 				PropertyTypeInfo propertyTypeInfo{};
 				if (objectTypeInfo == nullptr || !objectTypeInfo->GetPropertyInfo(fnName.c_str(), targetTypeInfo, propertyTypeInfo)) {
-					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Property %s not found on %s. Aborting call and returning None", fnName.c_str(), objectTypeInfo->GetName());
+					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Property %s not found on %s. Aborting call and returning None", fnName.c_str(), typeName());
 					return abortCall();
 				}
 				functionSelf.SetObject(functionSelf.GetObject(), targetTypeInfo->GetRawType());
@@ -3060,7 +3070,7 @@ namespace Engine::BSScript::Internal
 
 				if (function == nullptr) {
 					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Property %s for property %s not found on %s. Aborting call and returning None",
-						callType == IFuncCallQuery::CallType::kGetter ? "getter" : "setter", fnName.c_str(), objectTypeInfo->GetName());
+						callType == IFuncCallQuery::CallType::kGetter ? "getter" : "setter", fnName.c_str(), typeName());
 
 					return abortCall();
 				}
@@ -3082,9 +3092,8 @@ namespace Engine::BSScript::Internal
 		const bool functionCallableFromTasklets = function->CanBeCalledFromTasklets() && !function->GetIsNative();
 
 		// DIVERGENCE: Update window. While the window is open, a tasklet hands its non-tasklet native to the update thread instead of queueing it for the next Update.
-		// `a_callingFromTasklets` is only ever true on a tasklet worker thread (CodeTasklet::HandleCALL, and the resume paths forward the flag they were given, the update
-		// thread always passes false), so the update thread can never end up waiting for itself here
-		const bool handOverToUpdateThread = a_callingFromTasklets && !functionCallableFromTasklets && IsUpdateWindowOpen();
+		// `a_callingFromTasklets` can also be true on the update thread (`PapyrusVM.ShallowClone`), which would then wait for itself, so check for a real worker
+		const bool handOverToUpdateThread = a_callingFromTasklets && !functionCallableFromTasklets && TaskletManager::IsWorkerThread() && IsUpdateWindowOpen();
 
 		if (!a_callingFromTasklets || functionCallableFromTasklets || handOverToUpdateThread) {
 			if (!ValidateSignatureAndFixupNones(function, args, errorLogger, a_stack)) {
@@ -3170,7 +3179,7 @@ namespace Engine::BSScript::Internal
 				}
 			case IMemoryPagePolicy::AllocationStatus::kFailed:
 				{
-					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Unable to push new stack frame to call %s.%s()", objectTypeInfo->GetName(), fnName.c_str());
+					FormatAndPostError(errorLogger, a_stack, Severity::kError, "Unable to push new stack frame to call %s.%s()", typeName(), fnName.c_str());
 					return abortCall();
 				}
 			case IMemoryPagePolicy::AllocationStatus::kOutOfMemory:
@@ -3194,7 +3203,7 @@ namespace Engine::BSScript::Internal
 		return FunctionCallStatus::kStalled;
 	}
 
-	bool VirtualMachine::AttemptFunctionReturn(const BSTSmartPointer<Stack>& a_stack, bool a_frameCompleted, bool a_callingFromTasklets)
+	bool VirtualMachine::AttemptFunctionReturn(const BSTSmartPointer<Stack>& a_stack, bool a_frameCompleted, bool a_callingFromTasklets, bool a_wakeWaiters)
 	{
 		TLSTaskFlagGuard guard(TLSTaskFlagGuard::unk14);
 
@@ -3259,6 +3268,10 @@ namespace Engine::BSScript::Internal
 		// DIVERGENCE: TaskletManager holds the suspended stacks that are waiting for a specific object to become claimable
 		// This scope exit allows all object lock events to notify after a function call or return completes, regardless of the result
 		const stl::scope_exit notifyFreeObjects{ [&]() noexcept {
+			if (!a_wakeWaiters) {
+				return;  // The `Update` sweep finds the free objects
+			}
+
 			// Notify on any free locks after the function return completes for all cases
 			if (suspendedStackManager.GetCurrentSuspendedStackCount() != 0 && topSelfObj != nullptr && topSelfObj->GetOwningStack() == nullptr && !topSelfObj->IsPendingReset()) {
 				suspendedStackManager.OnObjectFree(topSelfObj, a_callingFromTasklets);
@@ -3285,6 +3298,7 @@ namespace Engine::BSScript::Internal
 			}
 			QueueReturn(a_stack);
 		} else {
+			// Another thread can resume the stack once it is parked, do not touch it afterwards
 			a_stack->state = a_frameCompleted ? Stack::State::kWaitingOnOtherStackForReturn : Stack::State::kWaitingOnOtherStackForReturnNoPop;
 			SuspendStack(a_stack, nullptr, { .reason = callerReady ? SuspendReason::kObjectFree : SuspendReason::kObjectInit, .object = stackFrameSelfObj });
 		}
@@ -3581,14 +3595,20 @@ namespace Engine::BSScript::Internal
 			stackLockClaimed = topSelf.GetObject()->TryLockToStack(a_frozenStack.get());
 		}
 
-		if (stackLockClaimed) {
-			if (a_frozenStack->owningTasklet == nullptr) {
-				FormatAndPostErrorNoStack(errorLogger, Severity::kError, "Unable to thaw stack (missing tasklet information)");
-			} else {
-				a_frozenStack->owningTasklet->resumeReason = RE::BSScript::Internal::CodeTasklet::ResumeReason::kRetryInstruction;
+		// DIVERGENCE: Skyrim reports the stack as thawed here, which loses it. Keep it in the frozen list and retry next `Update`
+		if (!stackLockClaimed) {
+			return false;
+		}
 
-				PushTask(reinterpret_cast<CodeTasklet*>(a_frozenStack->owningTasklet.get()));
-			}
+		// DIVERGENCE: Skyrim leaves the stack marked as frozen. Set before the push, a worker can run it right away
+		a_frozenStack->freezeState = Stack::FreezeState::kUnfrozen;
+
+		if (a_frozenStack->owningTasklet == nullptr) {
+			FormatAndPostErrorNoStack(errorLogger, Severity::kError, "Unable to thaw stack (missing tasklet information)");
+		} else {
+			a_frozenStack->owningTasklet->resumeReason = RE::BSScript::Internal::CodeTasklet::ResumeReason::kRetryInstruction;
+
+			PushTask(reinterpret_cast<CodeTasklet*>(a_frozenStack->owningTasklet.get()));
 		}
 
 		return true;

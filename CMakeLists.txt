@@ -5,8 +5,14 @@ if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/local-env.cmake)
 else ()
 	message(
 			FATAL_ERROR
-			"local-env.cmake not found. This is required for proper linux cross-compiling. See `local-env-TEMPLATE.cmake` for details"
+			"local-env.cmake not found. This holds the paths of your local build setup. See `local-env-TEMPLATE.cmake` for details"
 	)
+endif ()
+
+# Presets without a toolchain file (Windows) use the vcpkg from local-env.cmake. Must be set before project()
+if (NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
+	file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" _vcpkg_toolchain)
+	set(CMAKE_TOOLCHAIN_FILE "${_vcpkg_toolchain}" CACHE FILEPATH "")
 endif ()
 
 
@@ -18,13 +24,13 @@ else()
 	set(NAME "OpenPapyrus")
 endif ()
 set(AUTHOR "nightfallstorm")
-set(VERSION 1.1.0)
+set(VERSION 1.1.1)
 
 
 # For Clang-CL only, ensures IDEs like CLION properly see CLIB-NG headers
 add_compile_options(
-		/clang:-isystem/${CLIB_PATH}/include # Custom include to ensure automatic CLIB inclusion
-		/clang:-isystem/${CLIB_PATH}/extern/openvr/headers # Custom include to ensure automatic CLIB inclusion
+		"$<$<CXX_COMPILER_ID:Clang>:/clang:-isystem${CLIB_PATH}/include>" # Custom include to ensure automatic CLIB inclusion
+		"$<$<CXX_COMPILER_ID:Clang>:/clang:-isystem${CLIB_PATH}/extern/openvr/headers>" # Custom include to ensure automatic CLIB inclusion
 )
 
 project(
@@ -65,7 +71,7 @@ set(CommonLibName "CommonLibSSE")
 # CLIB copies the commonlib-shared (REX) headers into its own build dir, which makes them a regular include dir. Treat it as a system include dir like
 # CLIB's own include dir above, so warnings in third-party headers stay quiet. Must be set before CLIB is added: it also has to reach CLIB's own targets
 add_compile_options(
-		/clang:-isystem${CMAKE_CURRENT_BINARY_DIR}/${CommonLibName}/_commonlib_shared_include
+		"$<$<CXX_COMPILER_ID:Clang>:/clang:-isystem${CMAKE_CURRENT_BINARY_DIR}/${CommonLibName}/_commonlib_shared_include>"
 )
 
 if (DEFINED CLIB_PATH AND NOT ${CLIB_PATH} STREQUAL "" AND IS_DIRECTORY ${CLIB_PATH})
@@ -206,3 +212,48 @@ if (MSVC)
 	string(REPLACE "/Ob2" "/Ob3" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
 
 endif ()
+
+# ---- Bundle the mod ----
+
+# Lays the DLL, PDB and the Papyrus script (source and compiled) out the way the mod is installed, and zips it:
+#   <build dir>/bundle/<BUNDLE_NAME>/SKSE/Plugins/<NAME>.dll and .pdb
+#   <build dir>/bundle/<BUNDLE_NAME>/Scripts/PapyrusVM.pex
+#   <build dir>/bundle/<BUNDLE_NAME>/Scripts/Source/PapyrusVM.psc
+#   <build dir>/../<BUNDLE_NAME>.zip  (`build/` with the presets, shared by every preset: the last build of a version and variant overwrites the zip)
+# BUNDLE_NAME holds the mod name and version, e.g. `Open Papyrus 1.1.1`
+# The work is in cmake/bundle.cmake, it rebuilds the bundle and the zip from scratch every time
+if (ENABLE_SKYRIM_VR)
+	set(BUNDLE_NAME "Open Papyrus VR ${PROJECT_VERSION}")
+else ()
+	set(BUNDLE_NAME "Open Papyrus ${PROJECT_VERSION}")
+endif ()
+
+cmake_path(SET BUNDLE_ZIP NORMALIZE "${CMAKE_CURRENT_BINARY_DIR}/../${BUNDLE_NAME}.zip")
+
+set(
+	BUNDLE_COMMAND
+		${CMAKE_COMMAND}
+			"-DBUNDLE_DIR=${CMAKE_CURRENT_BINARY_DIR}/bundle/${BUNDLE_NAME}"
+			"-DBUNDLE_ZIP=${BUNDLE_ZIP}"
+			"-DPLUGIN_DLL=$<TARGET_FILE:${PROJECT_NAME}>"
+			"-DPLUGIN_PDB=$<TARGET_PDB_FILE:${PROJECT_NAME}>"
+			"-DSCRIPT_PEX=${CMAKE_CURRENT_SOURCE_DIR}/src/script/PapyrusVM.pex"
+			"-DSCRIPT_PSC=${CMAKE_CURRENT_SOURCE_DIR}/src/script/source/PapyrusVM.psc"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bundle.cmake"
+)
+
+add_custom_command(
+	TARGET ${PROJECT_NAME}
+	POST_BUILD
+	COMMAND ${BUNDLE_COMMAND}
+	VERBATIM
+)
+
+# Runs on every full build, after the plugin. A POST_BUILD step only runs when the plugin relinks, so on its own it would not restore a deleted bundle
+add_custom_target(
+	${PROJECT_NAME}Bundle
+	ALL
+	COMMAND ${BUNDLE_COMMAND}
+	VERBATIM
+)
+add_dependencies(${PROJECT_NAME}Bundle ${PROJECT_NAME})
