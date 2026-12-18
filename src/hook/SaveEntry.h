@@ -4,7 +4,7 @@
 
 namespace OpenPapyrus::Admission
 {
-	// BGSSaveLoadManager::Save_Impl on the flat 1.7.104 runtime. Only the first
+	// BGSSaveLoadManager::Save_Impl with the verified prefix. Only the first
 	// instruction (store R8D in its home slot) moves. Its stack effect is zero.
 	struct SaveEntry
 	{

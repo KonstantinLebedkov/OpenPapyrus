@@ -1,6 +1,6 @@
 # Early save admission (0.3.4)
 
-The optional OP_CAP_SAVE_ADMISSION extension coordinates temporary, non-serializable changes with BGSSaveLoadManager::Save_Impl. The adapter currently covers the flat 1.7.104 runtime. Other VM functionality remains usable when this adapter is unavailable.
+The optional OP_CAP_SAVE_ADMISSION extension coordinates temporary, non-serializable changes with BGSSaveLoadManager::Save_Impl. The adapter checks the resolved entry on non-VR SE and AE at load time. Other VM functionality remains usable when this adapter is unavailable.
 
 ## Discovery and ownership
 
@@ -14,7 +14,7 @@ The provider can hold 64 simultaneous changes. Changes can overlap one another. 
 
 ## Game behavior
 
-The adapter uses Address Library ID 35727. At SKSE initialization it checks the instruction boundary and continuation at the resolved entry, reserves a nearby SKSE trampoline, moves the single home-slot store and resumes at the next instruction. It checks the branch, continuation and relay before publishing the capability. It also checks at PostPostLoad, on discovery and at admission. A conflicting entry is left alone. Do not assume protection against subsequent third-party rewrites, direct calls to lower serializers or operations already in flight.
+The adapter uses Address Library IDs 34818 (SE) and 35727 (AE). At SKSE initialization it checks the instruction boundary and continuation at the resolved entry, reserves a nearby SKSE trampoline, moves the single home-slot store and resumes at the next instruction. It checks the branch, continuation and relay before publishing the capability. It also checks at PostPostLoad, on discovery and at admission. A conflicting entry is left alone. Do not assume protection against subsequent third-party rewrites, direct calls to lower serializers or operations already in flight.
 
 When a change or another save is active, the hook returns false without calling Save_Impl and queues a HUD notification. No automatic retry is made. Some callers ignore the boolean. On admission the original receives all four arguments exactly once. Its result is forwarded and admission is released on normal return or unwind. Manager return does not acknowledge disk durability. This API cannot undo an earlier write, recover a file pair after a crash or cancel a load. Never use OP_DENY_SAVE as a substitute.
 

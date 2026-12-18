@@ -27,11 +27,7 @@ namespace
 
 	void InstallSaveEntry()
 	{
-		if (REL::Module::get().version() != REL::Version{ 1, 7, 104, 0 }) {
-			logger::info("Save admission unavailable on this runtime");
-			return;
-		}
-		const REL::Relocation<> target{ REL::ID(35727) };
+		const REL::Relocation<> target{ REL::RelocationID(34818, 35727) };
 		const auto installed = saveEntry.Install(reinterpret_cast<uint8_t*>(target.address()), SaveGame, ReportDenied,
 			[](size_t n) -> void* {
 				auto& trampoline = SKSE::GetTrampoline();
