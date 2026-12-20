@@ -293,7 +293,7 @@ namespace Engine::BSScript::Internal
 
 		UpdateBudget::Sample ProcessResumeQueue(float a_budgetMS, uint32_t& a_suspendedStacksCount);  // 0x1263160
 
-		void ProcessArrayCleanup(float a_budgetMS);  // 0x1263840
+		UpdateBudget::Sample ProcessArrayCleanup(float a_budgetMS);  // 0x1263840
 
 		void ProcessObjectCleanup(float a_budgetMS, uint32_t& a_outDetachObjectCount);  // 0x1263940
 

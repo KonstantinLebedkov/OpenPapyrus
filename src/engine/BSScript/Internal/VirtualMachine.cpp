@@ -23,11 +23,15 @@ namespace
 	// sub_14126d230 - round-robin cleanup: examines the element at the saved cursor first, erases what the predicate accepts,
 	// stops after one full lap or when the time budget runs out (budget <= 0 is unlimited), and saves the cursor for the next call
 	template <class T, class Predicate>
-	void RoundRobinCleanup(float a_budgetMS, BSTArray<T>& a_array, std::uint32_t& a_cursor, Predicate a_shouldErase)
+	Engine::BSScript::Internal::UpdateBudget::Sample RoundRobinCleanup(float a_budgetMS, BSTArray<T>& a_array, std::uint32_t& a_cursor, Predicate a_shouldErase)
 	{
 		const auto startTime = std::chrono::steady_clock::now();
 		const auto budget = std::chrono::duration<float, std::milli>(a_budgetMS);
 
+		// DIVERGENCE: Reuse the existing time check for the array budget sample.
+		using Budget = Engine::BSScript::Internal::UpdateBudget;
+		auto elapsed = std::chrono::steady_clock::duration::zero();
+		auto sweep = Budget::Sweep::None;
 		bool empty = a_array.empty();
 		if (a_cursor >= a_array.size()) {
 			a_cursor = a_array.size() - 1;  // wraps to 0xFFFFFFFF for an empty array, like the original
@@ -47,6 +51,7 @@ namespace
 				a_array.erase(&a_array[cur]);  // the smart pointer releases the array's reference (original: decrement + free on zero)
 				empty = a_array.empty();
 				if (empty) {
+					sweep = Budget::Sweep::Emptied;
 					break;
 				}
 			} else {
@@ -55,12 +60,14 @@ namespace
 
 			if (cur >= a_array.size()) {
 				cur = 0;
+				sweep = Budget::Sweep::Wrapped;
 			}
-			if (a_budgetMS > 0.0f && std::chrono::steady_clock::now() - startTime > budget) {
+			if (a_budgetMS > 0.0f && (elapsed = std::chrono::steady_clock::now() - startTime) > budget) {
 				break;
 			}
 		}
 		a_cursor = cur;
+		return { elapsed, !empty && remaining != 0, sweep };
 	}
 
 	void TaskProcess(void* a_tasklet)
@@ -536,11 +543,11 @@ namespace Engine::BSScript::Internal
 				// and its tail serves them (see ProcessUpdateWindow). Nothing else waits on the workers, so the loops in between simply leave hand-overs pending
 				OpenUpdateWindow();
 
-				// DIVERGENCE: Sample only budgeted queue work. Both cleanup passes keep their fixed shares.
+				// DIVERGENCE: Object cleanup keeps its fixed share.
 				const auto reset = ProcessResetQueue(a_budget * updateBudget.Share(UpdateBudget::Reset));
 				const auto resume = ProcessResumeQueue(a_budget * updateBudget.Share(UpdateBudget::Resume), event.suspendedStacksCount);
 
-				ProcessArrayCleanup(0.05f * a_budget);
+				const auto cleanup = ProcessArrayCleanup(a_budget * updateBudget.Share(UpdateBudget::Arrays));
 
 				ProcessObjectCleanup(0.05f * a_budget, event.detachedObjectCount);
 
@@ -575,7 +582,7 @@ namespace Engine::BSScript::Internal
 				}
 
 				// DIVERGENCE: Only adjust the next unfrozen Update.
-				updateBudget.Advance(a_budget, { reset, resume, messages });
+				updateBudget.Advance(a_budget, { reset, resume, messages, cleanup });
 				shouldSendStatsEvent = true;
 			} else if (!isFreezingOrFrozen) {
 				errorLogger->PostMessageBySeverity("VM is freezing...", Severity::kInfo);
@@ -2886,14 +2893,25 @@ namespace Engine::BSScript::Internal
 	}
 
 	// NOTE: Called by `CleanupObjects` TODO: Should be CleanupLoad
-	void VirtualMachine::ProcessArrayCleanup(float a_budgetMS)
+	UpdateBudget::Sample VirtualMachine::ProcessArrayCleanup(float a_budgetMS)
 	{
 		TLSTaskFlagGuard taskGuard(TLSTaskFlagGuard::unk16);
 		BSSpinLockGuard  guard(arraysLock);
 
-		RoundRobinCleanup(a_budgetMS, arrays, nextArrayToClean, [](const BSTSmartPointer<Array>& a_array) {
-			return a_array == nullptr || a_array->GetRefCount() == 1;
+		// DIVERGENCE: Removing null slots alone does not justify more time.
+		bool reclaimed = false;
+		auto sample = RoundRobinCleanup(a_budgetMS, arrays, nextArrayToClean, [&](const BSTSmartPointer<Array>& a_array) {
+			if (!a_array) {
+				return true;
+			}
+			if (a_array->GetRefCount() != 1) {
+				return false;
+			}
+			reclaimed = true;
+			return true;
 		});
+		sample.pending &= reclaimed;
+		return sample;
 	}
 
 	void VirtualMachine::ProcessObjectCleanup(float a_budgetMS, uint32_t& a_outDetachObjectCount)
