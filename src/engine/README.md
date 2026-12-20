@@ -579,6 +579,19 @@ which subtly breaks them.
 - Not exercised in a run yet.
 
 
+### Adaptive Update budget
+
+**Code** in [UpdateBudget.h](BSScript/Internal/UpdateBudget.h) and [VirtualMachine.cpp](BSScript/Internal/VirtualMachine.cpp).
+
+The engine starts with 5% for reset, 15% for resume and 70% for messages. At the end of each active Update, each queue
+that ran out of time with work pending can borrow 0.25 percentage points for the next Update. The least utilized eligible
+queue must have that much time to spare and keep at least 5%. The first recipient rotates when queues compete for slack.
+When all three finish under budget, each queue above its initial share returns one step toward the initial split.
+
+Both cleanup sweeps keep 5% each because scanning live entries can consume any time offered. The suspended stack manager
+and native window are excluded from the queue measurements. The window still depends on remaining Update time. The shares
+are soft limits and reset on load or when the VM drops its running data.
+
 ### Round-robin cleanup
 
 Code: `RoundRobinCleanup` (anonymous namespace), used by `ProcessObjectCleanup` and `ProcessArrayCleanup`, in
