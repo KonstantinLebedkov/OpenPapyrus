@@ -579,25 +579,6 @@ which subtly breaks them.
 - Not exercised in a run yet.
 
 
-### Adaptive Update budget
-
-**Code** in [UpdateBudget.h](BSScript/Internal/UpdateBudget.h) and [VirtualMachine.cpp](BSScript/Internal/VirtualMachine.cpp).
-
-The engine starts with 5% for reset, 15% for resume and 70% for messages. At the end of each active Update, each queue
-that ran out of time with work pending can borrow 0.25 percentage points for the next Update. The least utilized eligible
-queue must have that much time to spare and keep at least 5%. The first recipient rotates when queues compete for slack.
-When all four finish under budget, each queue above its initial share returns one step toward the initial split.
-
-Array cleanup starts at 5%. It can borrow a step only if it reclaims a non-null array and runs out of time with entries
-still to examine. Scanning live entries alone can exhaust any allocation. Reaching the end of the registry blocks growth
-for that Update and the next three, even if the sweep continues from the beginning. Each wrap restarts this interval.
-With entries remaining, a wrap offers one step above the floor to the first waiting queue even if cleanup used all its
-time. With no requests it returns a step toward the default split. An empty registry can donate unused time normally.
-
-Object cleanup keeps its fixed 5%. The suspended stack manager
-and native window are excluded from the queue measurements. The window still depends on remaining Update time. The shares
-are soft limits and reset on load or when the VM drops its running data.
-
 ### Round-robin cleanup
 
 Code: `RoundRobinCleanup` (anonymous namespace), used by `ProcessObjectCleanup` and `ProcessArrayCleanup`, in
