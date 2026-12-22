@@ -234,9 +234,8 @@ sorts them back).
   objects follows the hash map, so it is not deterministic between runs, where vanilla was.
 - **Handoff, not holder.** The change removes the polling and the idle gap after a release. A holder that itself needs frames
   to make progress (non-tasklet natives, latent calls) still hands the lock over at that pace.
-- **First waiter.** A call or return that fails on a worker still goes through the VM's message queue, and registers on the next
-  `Update` (except the return of an [aborted call](#aborted-calls-on-a-worker), which is parked right away). A lock released before that has nobody parked to wake, so the first waiter of a burst can still wait a frame.
-- **Lifetime.** Parked stacks and their objects are strongly referenced by the manager until they resume.
+- **First waiter.** A blocked call on a worker registers through the message queue on the next Update.
+  A blocked return registers immediately, so a lock release can wake it in the same frame.
 
 ### Aborted calls on a worker
 
@@ -247,10 +246,9 @@ caller with `a_frameCompleted` false, so that no frame is popped. When the calle
 call came from a tasklet, the return is queued as a function message. Queued returns are always processed with
 `a_frameCompleted` true, so the *caller's* frame is popped instead, and the rest of the calling function silently never runs.
 
-**Engine:** workers mark an aborted return with `kWaitingOnOtherStackForReturnNoPop` before queueing it.
-The queue skips the pop notification for this state. Update restores the running state and retries without popping.
-If the caller is still initializing, the returning stack releases its object before waiting. The suspended stack manager
-preserves the return kind if Update has to park the stack again.
+**Engine:** a blocked return waits in the suspended stack manager for the caller to finish initializing or become free.
+The returning stack releases its claim before waiting. If both frames share an object, a retry must still own or reacquire it.
+An aborted call uses `kWaitingOnOtherStackForReturnNoPop` so resuming it preserves the caller frame.
 
 ### Update window
 
